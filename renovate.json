@@ -1,0 +1,29 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "schedule": [
+    "before 6am on Monday"
+  ],
+  "prConcurrentLimit": 4,
+  "packageRules": [
+    {
+      "description": "Group mise CLI/TUI tool updates into one weekly PR",
+      "matchManagers": ["mise"],
+      "groupName": "mise DevOps tools",
+      "automerge": false
+    },
+    {
+      "description": "Keep ezlo updates separate while ezlo is in 0.x development",
+      "matchManagers": ["mise"],
+      "matchPackageNames": ["denisidoro/ezlo"],
+      "groupName": "ezlo"
+    },
+    {
+      "description": "Group GitHub Actions updates",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    }
+  ]
+}

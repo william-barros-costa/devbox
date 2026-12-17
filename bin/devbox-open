@@ -1,0 +1,21 @@
+#!/bin/sh
+# devbox-open — container BROWSER helper for OAuth/SSO & docs links.
+# Prints a clickable OSC 8 hyperlink (supported by Kitty & tmux) and copies the URL via OSC 52.
+
+set -eu
+
+url="${1:-}"
+[ -n "$url" ] || exit 0
+
+# Copy URL to host clipboard via OSC 52 (write-only; safe with Kitty clipboard_control)
+if command -v base64 >/dev/null 2>&1; then
+  b64="$(printf '%s' "$url" | base64 | tr -d '\n')"
+  if [ -n "${TMUX:-}" ]; then
+    printf '\033Ptmux;\033\033]52;c;%s\007\033\\' "$b64" >/dev/tty 2>/dev/null || true
+  else
+    printf '\033]52;c;%s\007' "$b64" >/dev/tty 2>/dev/null || true
+  fi
+fi
+
+# Print clickable OSC 8 hyperlink (BEL terminator works cleanly across Kitty + tmux)
+printf '\n\033]8;;%s\007%s\033]8;;\007  (Ctrl+Shift+Click in Kitty to open; copied to clipboard)\n\n' "$url" "$url"

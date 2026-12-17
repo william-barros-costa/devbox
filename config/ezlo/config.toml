@@ -1,0 +1,44 @@
+# ezlo configuration for devbox (validated at build time via `ezlo check`)
+
+[sources]
+enabled = ["user", "bundled", "native", "generated"]
+
+[sources.user]
+# Client-specific recipes take precedence over baked personal DevOps specs
+dirs = [
+  "/home/dev/.local/state/devbox/ezlo-recipes",
+  "/home/dev/.config/ezlo/specs",
+]
+
+[generators]
+# Strict timeout so slow K8s/AWS API calls never freeze typing
+timeout = "800ms"
+
+[complete]
+min_chars = 2
+signature = true
+
+[complete.dropdown]
+rows = 7
+history_rows = 3
+
+[complete.ghost]
+mode = "auto"
+
+[complete.pane]
+mode = "auto"
+lines = 6
+paths = true
+timeout = "500ms"
+position = "right"
+width = 42
+
+[pick]
+rows = 0
+
+[preview]
+enabled = true
+dry_run = true
+safety = true
+effect = true
+timeout = "500ms"

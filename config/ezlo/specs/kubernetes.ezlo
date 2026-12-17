@@ -1,0 +1,179 @@
+# Kubernetes, kubie, and stern completion specs & DevOps recipes
+
+alias k = kubectl
+alias kc = kubie ctx
+alias kn = kubie ns
+
+type k8s_context
+  $ kubectl config get-contexts -o name 2>/dev/null
+  cols context
+  cache 5s
+
+type k8s_namespace
+  $ kubectl get namespaces -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}' 2>/dev/null
+  cols name phase
+  insert name
+  show name phase
+  cache 10s
+
+type k8s_pod(ns = opt.namespace)
+  $ kubectl ${ns:+-n "$ns"} get pods --no-headers 2>/dev/null | awk '{print $1 "\t" $3 "\t" $2 "\t" $5}'
+  cols name status ready age
+  insert name
+  show name status ready age
+  preview `kubectl ${ns:+-n "$ns"} describe pod "$name" 2>&1 | head -n 40`
+  cache 5s
+
+type k8s_deploy(ns = opt.namespace)
+  $ kubectl ${ns:+-n "$ns"} get deployments --no-headers 2>/dev/null | awk '{print $1 "\t" $2 "\t" $5}'
+  cols name ready age
+  insert name
+  show name ready age
+  preview `kubectl ${ns:+-n "$ns"} rollout status deployment/"$name" --timeout=1s 2>&1 || kubectl ${ns:+-n "$ns"} describe deployment "$name" 2>&1 | head -n 35`
+  cache 5s
+
+type k8s_svc(ns = opt.namespace)
+  $ kubectl ${ns:+-n "$ns"} get services --no-headers 2>/dev/null | awk '{print $1 "\t" $2 "\t" $5}'
+  cols name kind ports
+  insert name
+  show name kind ports
+  cache 10s
+
+type k8s_secret(ns = opt.namespace)
+  $ kubectl ${ns:+-n "$ns"} get secrets --no-headers 2>/dev/null | awk '{print $1 "\t" $2 "\t" $3}'
+  cols name kind data
+  insert name
+  show name kind data
+  cache 10s
+
+type k8s_resource
+  values pods deployments services ingresses configmaps secrets jobs cronjobs statefulsets daemonsets nodes namespaces events pv pvc
+
+type k8s_output
+  values wide yaml json name
+
+type k8s_dryrun
+  values client server none
+
+cmd kubectl "Kubernetes cluster CLI"
+  opt -n --namespace <namespace> k8s_namespace "Target namespace" global
+  opt --context <context> k8s_context "Kubeconfig context to use" global
+  opt -A --all-namespaces "List across all namespaces" global
+  opt -o --output <format> k8s_output "Output format" global
+  opt -l --selector <selector> "Label selector" global
+
+cmd kubectl get "Display one or many resources"
+  effect read
+  opt -w --watch "Watch for changes"
+  opt --show-labels "Show all labels"
+  arg <resource> k8s_resource
+  arg [name...]
+
+cmd kubectl describe "Show detailed state of a resource"
+  effect read
+  arg <resource> k8s_resource
+  arg [name]
+
+cmd kubectl logs "Print logs for a container in a pod"
+  effect read
+  opt -f --follow "Stream logs live"
+  opt -p --previous "Logs for previous terminated container"
+  opt -c --container <container> "Container name"
+  opt --tail <lines> = 50 | 200 | 1000 "Lines of recent log output"
+  opt --since <duration> = 5m | 15m | 1h | 24h "Only return logs newer than duration"
+  arg <pod> k8s_pod
+
+cmd kubectl exec "Execute a command in a container"
+  effect remote
+  opt -i --stdin "Pass stdin to container"
+  opt -t --tty "Allocate a TTY"
+  opt -c --container <container> "Container name"
+  arg <pod> k8s_pod
+
+cmd kubectl debug "Create ephemeral debugging container"
+  effect remote
+  opt -i --stdin "Keep stdin open"
+  opt -t --tty "Allocate a TTY"
+  opt --image <image> = nicolaka/netshoot | busybox | alpine "Debug container image"
+  opt --target <container> "Target container for process namespace sharing"
+  arg <pod> k8s_pod
+
+  recipe "Attach netshoot ephemeral debug container to a pod"
+    $ kubectl debug -it <pod> -n <namespace> --image=nicolaka/netshoot
+    arg <namespace> k8s_namespace
+    arg <pod> k8s_pod(ns = arg.namespace)
+
+cmd kubectl port-forward "Forward local port to a pod or service"
+  effect read
+  arg <target>
+  arg <ports>
+
+  recipe "Port-forward a Kubernetes service to localhost"
+    $ kubectl port-forward -n <namespace> svc/<service> <local_port>:<remote_port>
+    arg <namespace> k8s_namespace
+    arg <service> k8s_svc(ns = arg.namespace)
+
+cmd kubectl apply "Apply a manifest configuration to a cluster"
+  effect remote
+  opt -f --filename <file> path "Manifest file or directory"
+  opt -k --kustomize <dir> dir "Kustomize directory"
+  opt --dry-run <mode> k8s_dryrun "Preview apply without persisting" dryrun
+
+cmd kubectl delete "Delete Kubernetes resources"
+  effect destroy
+  opt -f --filename <file> path "Manifest file or directory"
+  opt --force "Force immediate deletion"
+  opt --grace-period <seconds> = 0 | 30 "Grace period in seconds"
+  opt --dry-run <mode> k8s_dryrun "Preview delete without persisting" dryrun
+  arg [resource] k8s_resource
+  arg [name...]
+
+cmd kubectl rollout "Manage rollouts of workloads"
+  effect remote
+
+cmd kubectl rollout restart "Restart a workload rollout"
+  effect remote
+  arg <target>
+
+cmd kubectl rollout status "Watch rollout status until complete"
+  effect read
+  opt -w --watch "Watch status"
+  arg <target>
+
+cmd kubie "Isolated per-shell Kubernetes context and namespace switcher"
+  effect read
+
+cmd kubie ctx "Switch Kubernetes context in an isolated subshell"
+  effect read
+  arg [context] k8s_context
+
+cmd kubie ns "Switch Kubernetes namespace in current kubie shell"
+  effect read
+  arg [namespace] k8s_namespace
+
+cmd stern "Multi-pod and container log tailing for Kubernetes"
+  effect read
+  opt -n --namespace <namespace> k8s_namespace "Target namespace"
+  opt -A --all-namespaces "Tail across all namespaces"
+  opt -l --selector <selector> "Label selector"
+  opt --since <duration> = 5m | 15m | 1h "Logs newer than relative duration"
+  opt -o --output <format> = default | raw | json | extjson | ppextjson "Output format"
+  arg [query]
+
+recipe "Restart deployment and watch rollout status"
+  $ kubectl rollout restart deploy/<deploy> -n <namespace> && kubectl rollout status deploy/<deploy> -n <namespace>
+  arg <namespace> k8s_namespace
+  arg <deploy> k8s_deploy(ns = arg.namespace)
+
+recipe "Decode a Kubernetes secret's base64 keys"
+  $ kubectl get secret <secret> -n <namespace> -o json | jq '.data | map_values(@base64d)'
+  arg <namespace> k8s_namespace
+  arg <secret> k8s_secret(ns = arg.namespace)
+
+recipe "List all non-Running pods across the cluster"
+  $ kubectl get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded
+
+recipe "Tail JSON logs across pods with stern + jq"
+  $ stern -n <namespace> -l <selector> --since <since> -o raw | jq .
+  arg <namespace> k8s_namespace
+  arg <since> = 5m | 15m | 1h

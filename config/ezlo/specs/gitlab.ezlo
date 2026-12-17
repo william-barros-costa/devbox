@@ -1,0 +1,102 @@
+# GitLab CLI (glab) completion specs & recipes
+
+type glab_mr
+  $ glab mr list --per-page 20 2>/dev/null | awk '/^!/{gsub(/^!/,"",$1); title=$0; sub(/^[^ ]+[[:space:]]+/,"",title); print $1 "\t" title}'
+  cols id title
+  insert id
+  show id title
+  preview `glab mr view "$id" 2>&1 | head -n 40`
+  cache 10s
+
+type glab_branch
+  $ git for-each-ref --format='%(refname:short)' refs/heads refs/remotes/origin 2>/dev/null | sed 's|^origin/||' | sort -u
+  cols branch
+  cache 3s
+
+cmd glab "Official GitLab CLI"
+  effect read
+
+cmd glab auth "Manage GitLab CLI authentication"
+  effect read
+
+cmd glab auth status "Verify active GitLab authentication"
+  effect read
+
+cmd glab auth login "Authenticate with a GitLab instance"
+  effect write
+  opt --hostname <hostname> "GitLab hostname"
+  opt --token <token> "Personal access token"
+
+cmd glab mr "Manage GitLab Merge Requests"
+  effect read
+
+cmd glab mr list "List Merge Requests"
+  alias ls
+  effect read
+  opt --assignee <user> "Filter by assignee"
+  opt --reviewer <user> "Filter by reviewer"
+  opt --draft "Show draft MRs only"
+
+  recipe "List open Merge Requests assigned to me"
+    $ glab mr list --assignee @me
+
+cmd glab mr view "View Merge Request details"
+  effect read
+  opt -c --comments "Show MR comments"
+  arg [mr] glab_mr
+
+cmd glab mr checkout "Checkout a Merge Request branch locally"
+  effect write
+  arg <mr> glab_mr
+
+cmd glab mr create "Create a new Merge Request"
+  effect remote
+  opt --fill "Fill title and description from commits"
+  opt --draft "Mark MR as draft"
+  opt -b --target-branch <branch> glab_branch "Target branch"
+  opt -y --yes "Skip confirmation prompt"
+
+  recipe "Create a draft MR targeting main/develop from commits"
+    $ glab mr create --fill --draft --target-branch <branch>
+    arg <branch> glab_branch
+
+cmd glab mr merge "Merge a Merge Request"
+  effect remote
+  opt --squash "Squash commits on merge"
+  opt --remove-source-branch "Delete source branch after merge"
+  opt --when-pipeline-succeeds "Auto-merge when pipeline succeeds"
+  arg [mr] glab_mr
+
+cmd glab ci "Interact with GitLab CI/CD pipelines"
+  effect read
+
+cmd glab ci view "Open interactive live GitLab CI/CD pipeline TUI"
+  effect read
+  arg [branch] glab_branch
+
+  recipe "Watch live GitLab CI/CD pipeline TUI for current branch"
+    $ glab ci view
+
+cmd glab ci status "Show latest pipeline status"
+  effect read
+  opt -l --live "Refresh status live"
+
+cmd glab ci trace "Stream live logs of a CI job"
+  effect read
+  arg [job_id]
+
+  recipe "Stream live trace of a GitLab CI job"
+    $ glab ci trace <job_id>
+
+cmd glab ci retry "Retry a failed CI job"
+  effect remote
+  arg <job_id>
+
+cmd glab issue "Manage GitLab issues"
+  effect read
+
+cmd glab issue list "List GitLab issues"
+  alias ls
+  effect read
+  opt --assignee <user> "Filter by assignee"
+  opt --label <label> "Filter by label"

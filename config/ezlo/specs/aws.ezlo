@@ -1,0 +1,100 @@
+# AWS CLI v2 and Granted (assume) completion specs & recipes
+
+type aws_profile
+  $ awk '/^\[profile /{gsub(/^\[profile |\]$/,""); print} /^\[default\]/{print "default"}' "${AWS_CONFIG_FILE:-$HOME/.aws/config}" 2>/dev/null
+  cols profile
+  cache 5s
+
+type aws_region
+  values us-east-1 us-east-2 us-west-2 eu-west-1 eu-west-2 eu-central-1 ap-southeast-1 ap-northeast-1 sa-east-1
+
+cmd aws "AWS CLI v2"
+  opt --profile <profile> aws_profile "Named AWS profile" global
+  opt --region <region> aws_region "AWS region override" global
+  opt --output <format> = json | yaml | text | table "Output format" global
+
+cmd aws sts "AWS Security Token Service"
+  effect read
+
+cmd aws sts get-caller-identity "Show active AWS account and IAM identity"
+  effect read
+
+  recipe "Verify active AWS identity for a profile"
+    $ aws sts get-caller-identity --profile <profile>
+    arg <profile> aws_profile
+
+cmd aws sso "AWS IAM Identity Center (SSO)"
+  effect read
+
+cmd aws sso login "Authenticate via AWS SSO"
+  effect read
+  opt --use-device-code "Authenticate using device code (recommended in containers)"
+  opt --sso-session <session> "SSO session name"
+
+  recipe "AWS SSO login with device code (container-friendly)"
+    $ aws sso login --profile <profile> --use-device-code
+    arg <profile> aws_profile
+
+cmd aws eks "Amazon EKS management"
+  effect read
+
+cmd aws eks update-kubeconfig "Write EKS cluster context into kubeconfig"
+  effect write
+  opt --name <cluster> "EKS cluster name" required
+  opt --alias <alias> "Friendly kubeconfig context alias"
+
+  recipe "Add an EKS cluster to kubeconfig with an explicit alias"
+    $ aws eks update-kubeconfig --name <cluster> --region <region> --alias <alias> --profile <profile>
+    arg <region> aws_region
+    arg <profile> aws_profile
+
+cmd aws ssm "AWS Systems Manager"
+  effect read
+
+cmd aws ssm start-session "Open an interactive SSM shell without SSH"
+  effect remote
+  opt --target <instance_id> "EC2 instance or managed node ID" required
+
+  recipe "Start an SSM session to an EC2 instance"
+    $ aws ssm start-session --target <instance_id> --profile <profile>
+    arg <profile> aws_profile
+
+cmd aws s3 "Amazon S3 high-level file commands"
+  effect read
+
+cmd aws s3 ls "List S3 buckets or objects"
+  effect read
+  opt --recursive "List recursively"
+  opt --human-readable "Human-readable sizes"
+  arg [s3_uri]
+
+cmd aws s3 cp "Copy files to or from S3"
+  effect remote
+  opt --recursive "Copy recursively"
+  opt --dryrun "Display operations without running them" dryrun
+  arg <source>
+  arg <dest>
+
+cmd aws s3 sync "Sync directories and S3 prefixes"
+  effect remote
+  opt --delete "Delete destination files missing from source" effect destroy
+  opt --dryrun "Display operations without running them" dryrun
+  arg <source>
+  arg <dest>
+
+cmd aws s3 rm "Delete S3 objects"
+  effect destroy
+  opt --recursive "Delete all objects under prefix"
+  opt --dryrun "Display operations without deleting" dryrun
+  arg <s3_uri>
+
+cmd assume "Granted AWS profile switcher"
+  effect read
+  opt -c --console "Open AWS console URL via BROWSER"
+  opt -u --unset "Clear AWS credential environment variables"
+  arg [profile] aws_profile
+
+recipe "Log Podman into an AWS ECR registry"
+  $ aws ecr get-login-password --region <region> --profile <profile> | podman login --username AWS --password-stdin <account_id>.dkr.ecr.<region>.amazonaws.com
+  arg <region> aws_region
+  arg <profile> aws_profile

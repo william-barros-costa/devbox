@@ -1,0 +1,18 @@
+# Yazi file manager config (leverages Kitty graphics protocol through tmux allow-passthrough)
+
+[mgr]
+show_hidden = true
+sort_by = "natural"
+sort_dir_first = true
+linemode = "size"
+
+[preview]
+tab_size = 2
+max_width = 1200
+max_height = 1200
+image_filter = "triangle"
+
+[opener]
+edit = [
+  { run = 'nvim "$@"', block = true, desc = "Edit in Neovim" },
+]

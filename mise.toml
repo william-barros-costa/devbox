@@ -1,0 +1,77 @@
+# Pinned DevOps CLI & TUI toolchain managed by mise (installed at image build time into /opt/mise).
+# Run `mise lock` or update versions here and rebuild the image; nothing installs at container start.
+
+[settings]
+experimental = true
+idiomatic_version_file_enable_tools = []
+trusted_config_paths = ["/etc/mise", "/home/dev"]
+
+[tools]
+# Shell, Prompt & Search
+"github:denisidoro/ezlo" = "0.2.0"
+starship = "latest"
+fzf = "latest"
+fd = "latest"
+ripgrep = "latest"
+bat = "latest"
+eza = "latest"
+zoxide = "latest"
+direnv = "latest"
+delta = "latest"
+jq = "latest"
+yq = "latest"
+
+# Git & GitLab
+lazygit = "latest"
+glab = "latest"
+
+# Kubernetes & GitOps
+kubectl = "latest"
+kubie = "latest"
+k9s = "latest"
+stern = "latest"
+helm = "latest"
+kustomize = "latest"
+argocd = "latest"
+flux2 = "latest"
+
+# AWS helper (official AWS CLI v2 + SSM plugin installed in Containerfile)
+"aqua:common-fate/granted" = "latest"
+
+# Containers / OCI (podman-remote & skopeo installed in Containerfile)
+dive = "latest"
+"github:containers/podman-tui" = "latest"
+
+# IaC (tenv manages tofu/terraform/terragrunt per repo; tftui & ansible via uv)
+"github:tofuutils/tenv" = "latest"
+tflint = "latest"
+
+# Secrets & Auth (passage installed via apt)
+sops = "latest"
+age = "latest"
+vault = "latest"
+1password-cli = "latest"
+
+# HTTP / API (posting installed via uv)
+xh = "latest"
+hurl = "latest"
+grpcurl = "latest"
+
+# Files, Comms, Tickets & Docs (aerc via apt, chawan in Containerfile)
+yazi = "latest"
+himalaya = "latest"
+"github:ankitpokhrel/jira-cli" = "latest"
+"github:ulyssa/iamb" = "latest"
+glow = "latest"
+tealdeer = "latest"
+
+# Runtimes & DevOps LSPs / Linters (Mason disabled in Neovim; all LSPs baked here)
+neovim = "latest"
+node = "22"
+uv = "latest"
+terraform-ls = "latest"
+helm-ls = "latest"
+lua-language-server = "latest"
+shellcheck = "latest"
+shfmt = "latest"
+tree-sitter = "latest"

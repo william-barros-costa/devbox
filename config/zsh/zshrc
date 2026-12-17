@@ -1,0 +1,126 @@
+# Conflict-free Zsh config for devbox (prepared for ezlo in Phase 2)
+
+# 1. Core paths & corporate CA bundle
+export PATH="/opt/mise/shims:/opt/npm-global/bin:/opt/uv-tools/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export EDITOR="nvim"
+export VISUAL="nvim"
+export BROWSER="/usr/local/bin/devbox-open"
+export TENV_ROOT="${HOME}/.cache/tenv"
+export TENV_AUTO_INSTALL=true
+
+CA_BUNDLE="${HOME}/.local/state/devbox/ca-bundle.pem"
+if [[ -s "${CA_BUNDLE}" ]]; then
+  export SSL_CERT_FILE="${CA_BUNDLE}"
+  export REQUESTS_CA_BUNDLE="${CA_BUNDLE}"
+  export CURL_CA_BUNDLE="${CA_BUNDLE}"
+  export AWS_CA_BUNDLE="${CA_BUNDLE}"
+  export GIT_SSL_CAINFO="${CA_BUNDLE}"
+  export NODE_EXTRA_CA_CERTS="${CA_BUNDLE}"
+  export npm_config_cafile="${CA_BUNDLE}"
+  export UV_NATIVE_TLS=1
+fi
+
+# 2. Attach to container ssh-agent socket started by entrypoint.sh
+SSH_AGENT_SOCK="${HOME}/.local/state/devbox/ssh-agent.sock"
+if [[ -S "${SSH_AGENT_SOCK}" ]]; then
+  export SSH_AUTH_SOCK="${SSH_AGENT_SOCK}"
+fi
+
+# 3. Client-isolated Zsh history & ezlo learning database
+mkdir -p "${HOME}/.local/state/devbox/zsh" "${HOME}/.local/state/devbox/ezlo"
+export HISTFILE="${HOME}/.local/state/devbox/zsh/history"
+export HISTSIZE=50000
+export SAVEHIST=50000
+setopt APPEND_HISTORY SHARE_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE HIST_REDUCE_BLANKS
+
+export EZLO_CONFIG_DIR="${HOME}/.config/ezlo"
+export EZLO_DATA_DIR="${HOME}/.local/state/devbox/ezlo"
+export EZLO_CACHE_DIR="${HOME}/.cache/ezlo"
+export EZLO_SOCKET="/tmp/ezlo-${UID}.sock"
+export NERD_FONT=1
+
+# 4. Strict init order: emacs keys -> cached compinit -> fzf (Ctrl-T/Alt-C only) -> starship -> ezlo
+bindkey -e
+
+autoload -Uz compinit
+if [[ -f "${HOME}/.zcompdump" ]]; then
+  compinit -C -d "${HOME}/.zcompdump"
+else
+  compinit -d "${HOME}/.zcompdump"
+fi
+
+# fzf keybindings: keep Ctrl-T (files) and Alt-C (cd), leave Tab and Ctrl-R clean for ezlo
+if command -v fzf >/dev/null 2>&1; then
+  source <(fzf --zsh)
+  bindkey '^I' expand-or-complete
+fi
+
+if command -v starship >/dev/null 2>&1; then
+  eval "$(starship init zsh)"
+fi
+
+if command -v zoxide >/dev/null 2>&1; then
+  eval "$(zoxide init zsh)"
+fi
+
+if command -v direnv >/dev/null 2>&1; then
+  eval "$(direnv hook zsh)"
+fi
+
+# ezlo: talking hat for Zsh (Tab accept/complete, Ctrl-Space recall, Ctrl-G recipes, Alt-H explain, Alt-E menu, Ctrl-R history)
+# To hand Ctrl-R back to fzf, uncomment: zstyle ':ezlo:keys' search ''
+if command -v ezlo >/dev/null 2>&1 && [[ -o interactive ]]; then
+  eval "$(ezlo init zsh)"
+
+  # Make Tab accept the highlighted dropdown row (or top suggestion / ghost text),
+  # while keeping Up/Down arrows for navigation and falling back to zsh Tab completion.
+  _devbox_ezlo_tab_accept() {
+    if (( _ezlo_enabled )); then
+      _ezlo_sync
+      if (( _ezlo_menu_visible && _ezlo_selected > 0 && _ezlo_selected <= ${#_ezlo_disp} )); then
+        _ezlo_accept_selected
+        return
+      fi
+      if (( _ezlo_menu_visible && ${#_ezlo_disp} > 0 )); then
+        _ezlo_selected=1
+        _ezlo_accept_selected
+        return
+      fi
+      if [[ -n $_ezlo_ghost && $CURSOR == ${#BUFFER} ]]; then
+        BUFFER+=$_ezlo_ghost
+        CURSOR=${#BUFFER}
+        _ezlo_ghost=""
+        _ezlo_on_redraw
+        zle -R
+        return
+      fi
+    fi
+    _ezlo_tab
+  }
+  zle -N _devbox_ezlo_tab_accept
+  bindkey '^I' _devbox_ezlo_tab_accept
+fi
+
+# Granted (AWS SSO assume) shell wrapper
+if command -v assume >/dev/null 2>&1; then
+  alias assume="source assume"
+fi
+
+# 5. Concise DevOps aliases & Yazi cd-on-exit wrapper
+y() {
+  local tmp="$(mktemp -t "yazi-cwd.XXXXXX")" cwd
+  yazi "$@" --cwd-file="$tmp"
+  if cwd="$(command cat -- "$tmp")" && [[ -n "$cwd" && "$cwd" != "$PWD" ]]; then
+    builtin cd -- "$cwd"
+  fi
+  rm -f -- "$tmp"
+}
+
+alias k="kubectl"
+alias kc="kubie ctx"
+alias kn="kubie ns"
+alias lg="lazygit"
+alias pt="podman-tui"
+alias ll="eza -la --git --icons=auto"
+alias ls="eza --icons=auto"
+alias cat="bat --paging=never"

@@ -1,0 +1,19 @@
+# k9s configuration for devbox
+k9s:
+  liveViewAutoRefresh: false
+  refreshRate: 2
+  maxConnRetry: 5
+  readOnly: false
+  noExitOnCtrlC: false
+  ui:
+    enableMouse: true
+    headless: false
+    logoless: true
+    crumbsless: false
+    reactive: false
+    noIcons: false
+  logger:
+    tail: 200
+    buffer: 5000
+    sinceSeconds: 300
+    textWrap: false

@@ -1,0 +1,32 @@
+# Personal Git defaults baked into the devbox image.
+# Client-specific identity (email, signingkey, url.insteadOf) is included at the bottom.
+
+[init]
+    defaultBranch = main
+
+[core]
+    editor = nvim
+    pager = delta
+
+[interactive]
+    diffFilter = delta --color-only
+
+[delta]
+    navigate = true
+    line-numbers = true
+    side-by-side = true
+
+[merge]
+    conflictstyle = zdiff3
+
+[diff]
+    colorMoved = default
+
+[pull]
+    rebase = true
+
+[rerere]
+    enabled = true
+
+[include]
+    path = ~/.config/git/profile/profile.gitconfig

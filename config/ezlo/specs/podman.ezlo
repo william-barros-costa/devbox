@@ -1,0 +1,94 @@
+# Podman remote, dive, and corporate TLS debugging specs & recipes
+
+type podman_container
+  $ podman ps -a --format '{{.Names}}\t{{.State}}\t{{.Image}}' 2>/dev/null
+  cols name state image
+  insert name
+  show name state image
+  preview `podman logs --tail 25 "$name" 2>&1`
+  cache 2s
+
+type podman_container:running = podman_container where state = running
+type podman_container:stopped = podman_container where state != running
+
+type podman_image
+  $ podman images --format '{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.ID}}' 2>/dev/null
+  cols image size id
+  insert image
+  show image size id
+  cache 5s
+
+type podman_volume
+  $ podman volume ls --format '{{.Name}}\t{{.Driver}}' 2>/dev/null
+  cols name driver
+  insert name
+  show name driver
+  cache 5s
+
+cmd podman "Podman remote CLI (talks to host Podman socket)"
+  effect read
+
+cmd podman ps "List containers"
+  effect read
+  opt -a --all "Show all containers (including stopped)"
+
+cmd podman logs "Fetch logs of a container"
+  effect read
+  opt -f --follow "Follow log output"
+  opt --tail <lines> = 50 | 200 | all "Number of lines from end"
+  arg <container> podman_container rank state = running
+
+  recipe "Follow logs of a running container"
+    $ podman logs -f --tail 100 <container>
+    arg <container> podman_container:running
+
+cmd podman exec "Run a command in a running container"
+  effect remote
+  opt -i --interactive "Keep stdin open"
+  opt -t --tty "Allocate a pseudo-TTY"
+  arg <container> podman_container:running
+  arg <command...> cmd
+
+  recipe "Open an interactive shell inside a running container"
+    $ podman exec -it <container> sh
+    arg <container> podman_container:running
+
+cmd podman build "Build an OCI image from a Containerfile"
+  effect write
+  opt -f --file <file> path "Containerfile path"
+  opt -t --tag <tag> "Image tag"
+  opt --no-cache "Do not use build cache"
+  arg <context> dir
+
+cmd podman stop "Stop one or more running containers"
+  effect write
+  arg <container...> podman_container:running
+
+cmd podman rm "Remove one or more containers"
+  effect destroy
+  opt -f --force "Force removal of running container"
+  arg <container...> podman_container rank state != running
+
+cmd podman rmi "Remove one or more images"
+  effect destroy
+  opt -f --force "Force removal"
+  arg <image...> podman_image
+
+cmd podman system "Manage Podman system state"
+  effect read
+
+cmd podman system prune "Remove unused containers, networks, and images"
+  effect destroy
+  opt -a --all "Remove all unused images"
+  opt -f --force "Skip confirmation prompt"
+
+cmd dive "Explore OCI image layers in TUI"
+  effect read
+  arg <image> podman_image
+
+  recipe "Inspect OCI image layers with dive"
+    $ dive <image>
+    arg <image> podman_image
+
+recipe "Inspect a server's TLS certificate chain and issuer (check for corporate MITM CA)"
+  $ openssl s_client -connect <host>:443 -servername <host> -showcerts </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates

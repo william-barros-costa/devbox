@@ -1,0 +1,11 @@
+# Local test artifacts & backups
+*.tar.gz
+*.log
+.DS_Store
+
+# Never commit credentials or personal profile data
+profiles/
+*.pem
+*.crt
+*.key
+.env

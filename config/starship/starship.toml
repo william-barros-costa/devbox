@@ -1,0 +1,49 @@
+# Starship prompt: client badge + red production K8s warning + AWS profile
+
+format = """
+${env_var.DEVBOX_PROFILE}\
+$directory\
+$git_branch\
+$git_status\
+$kubernetes\
+$aws\
+$cmd_duration\
+$line_break\
+$character"""
+
+[env_var.DEVBOX_PROFILE]
+symbol = "󰆍 "
+style = "bold black on blue"
+format = "[ $symbol$env_value ]($style) "
+
+[directory]
+truncation_length = 4
+truncate_to_repo = true
+style = "bold cyan"
+
+[git_branch]
+symbol = " "
+style = "bold purple"
+
+[git_status]
+style = "bold yellow"
+
+[kubernetes]
+disabled = false
+symbol = "☸ "
+format = '[$symbol$context(\($namespace\))]($style) '
+style = "bold green"
+
+[[kubernetes.contexts]]
+context_pattern = "(?i).*prod.*"
+style = "bold white on red"
+symbol = "⚠ PROD "
+
+[aws]
+symbol = "☁ "
+style = "bold yellow"
+format = '[$symbol($profile )(\($region\) )]($style)'
+
+[cmd_duration]
+min_time = 2000
+format = "took [$duration](bold yellow) "

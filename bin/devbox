@@ -1,0 +1,555 @@
+#!/bin/sh
+# devbox — portable POSIX sh launcher for per-client terminal-only DevOps containers.
+# Works on Linux (rootless Podman) and macOS (Podman Machine). Zero host deps beyond podman.
+
+set -eu
+
+PROFILES_ROOT="${DEVBOX_PROFILES_DIR:-$HOME/.local/share/devbox/profiles}"
+SRC_ROOT="${DEVBOX_SRC_DIR:-$HOME/src}"
+DEFAULT_IMAGE="${DEVBOX_IMAGE:-localhost/devbox:latest}"
+CONTAINER_PREFIX="devbox-"
+
+usage() {
+  cat <<'EOF'
+Usage: devbox <command> [args]
+
+Profile & Lifecycle Commands:
+  profile new <client>              Create isolated profile folder for a client/job
+  profile rm <client> --yes         Remove container and delete profile folder
+  list                              List all profiles and container status
+  up <client> [--image <ref>]       Start (or create) the long-lived container for <client>
+  attach <client>                   Attach to tmux inside devbox-<client> (auto-starts if needed)
+  exec <client> -- <cmd...>         Run a command inside devbox-<client> outside tmux
+  stop <client>                     Stop devbox-<client> (keeps all profile data & volumes)
+  rm <client>                       Remove devbox-<client> container (keeps profile data & volumes)
+  upgrade <client> [--image <ref>]  Pull remote image (if applicable) and recreate container cleanly
+
+Corporate & Portability Commands:
+  doctor <client> [--tls <url>] [--visual]
+                                    Run health, multi-ecosystem TLS, Podman, and auth checks
+  ca-trust-vm <client>              (macOS) Install profile CA *.crt files into Podman Machine VM
+  backup <client> [file.tar.gz]     Archive profile config (and macOS src volume if present)
+  restore <client> <file.tar.gz>    Restore profile config (and macOS src volume if present)
+  build [tag]                       Build local devbox image from repo Containerfile
+EOF
+}
+
+die() {
+  printf 'devbox: %s\n' "$*" >&2
+  exit 1
+}
+
+need_podman() {
+  command -v podman >/dev/null 2>&1 || die "podman not found in PATH"
+}
+
+validate_profile() {
+  name="${1:-}"
+  [ -n "$name" ] || die "missing client/profile name"
+  case "$name" in
+    *[!a-zA-Z0-9._-]*|-*|.*)
+      die "invalid profile name '$name' (use letters, numbers, '.', '_', '-')"
+      ;;
+  esac
+}
+
+profile_dir() {
+  printf '%s/%s\n' "$PROFILES_ROOT" "$1"
+}
+
+container_name() {
+  printf '%s%s\n' "$CONTAINER_PREFIX" "$1"
+}
+
+is_running() {
+  cname="$(container_name "$1")"
+  [ "$(podman inspect -f '{{.State.Running}}' "$cname" 2>/dev/null || echo false)" = "true" ]
+}
+
+container_exists() {
+  cname="$(container_name "$1")"
+  podman container exists "$cname" 2>/dev/null
+}
+
+# Safely extract a KEY=VALUE from profiles/<client>/env without executing shell code
+read_env_var() {
+  file="$1"
+  key="$2"
+  [ -f "$file" ] || return 0
+  awk -F= -v k="$key" '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    $1 == k {
+      sub(/^[^=]*=/, "")
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      gsub(/^["'\'']|["'\'']$/, "")
+      print
+      exit
+    }
+  ' "$file"
+}
+
+cmd_profile_new() {
+  name="${1:-}"
+  validate_profile "$name"
+  pdir="$(profile_dir "$name")"
+
+  if [ -d "$pdir" ]; then
+    printf 'Profile "%s" already exists at %s\n' "$name" "$pdir"
+    return 0
+  fi
+
+  mkdir -p \
+    "$pdir/aws" \
+    "$pdir/kube" \
+    "$pdir/ssh" \
+    "$pdir/glab-cli" \
+    "$pdir/git" \
+    "$pdir/ca" \
+    "$pdir/recipes" \
+    "$pdir/state/ezlo" \
+    "$pdir/state/zsh" \
+    "$pdir/state/nvim"
+  chmod 0700 "$pdir/ssh"
+
+  cat >"$pdir/env" <<EOF
+# Client-specific environment for "$name" (loaded via podman --env-file)
+# Uncomment and edit as needed for this client:
+# AWS_PROFILE=${name}-dev
+# HTTP_PROXY=http://proxy.corp:8080
+# HTTPS_PROXY=http://proxy.corp:8080
+# http_proxy=http://proxy.corp:8080
+# https_proxy=http://proxy.corp:8080
+NO_PROXY=localhost,127.0.0.1,169.254.169.254,.svc,.cluster.local
+no_proxy=localhost,127.0.0.1,169.254.169.254,.svc,.cluster.local
+
+# Optional networking & doctor overrides (comma-separated, parsed by devbox launcher):
+# DEVBOX_DNS=10.0.0.2,10.0.0.3
+# DEVBOX_DNS_SEARCH=corp.internal,svc.cluster.local
+# DEVBOX_EXTRA_PORTS=9000,8443
+# DEVBOX_DOCTOR_TLS_URL=https://gitlab.${name}.internal
+EOF
+
+  cat >"$pdir/git/profile.gitconfig" <<EOF
+# Client-specific Git identity for "$name"
+# Included automatically by ~/.gitconfig inside the container.
+[user]
+    # name = Your Name
+    # email = you@${name}.example.com
+    # signingkey = ~/.ssh/id_${name}.pub
+EOF
+
+  if [ "$(uname -s)" = "Linux" ]; then
+    mkdir -p "$SRC_ROOT/$name"
+  fi
+
+  cat <<EOF
+Created profile "$name" at:
+  $pdir
+
+Next steps:
+  1. Edit $pdir/git/profile.gitconfig (work email / signing key)
+  2. Edit $pdir/env (proxy / DNS / default AWS_PROFILE if needed)
+  3. Drop any corporate root CA *.crt files into $pdir/ca/
+     (On macOS, also run: devbox ca-trust-vm $name)
+  4. Start & attach: devbox up $name && devbox attach $name
+  5. Verify setup:   devbox doctor $name
+EOF
+}
+
+cmd_profile_rm() {
+  name="${1:-}"
+  validate_profile "$name"
+  shift
+  confirm="${1:-}"
+  [ "$confirm" = "--yes" ] || die "refusing to delete profile '$name' without --yes (tip: run 'devbox backup $name' first)"
+
+  need_podman
+  cname="$(container_name "$name")"
+  if container_exists "$name"; then
+    podman rm -f "$cname" >/dev/null
+  fi
+  podman volume rm -f "devbox-${name}-cache" >/dev/null 2>&1 || true
+  podman volume rm -f "devbox-${name}-src" >/dev/null 2>&1 || true
+
+  pdir="$(profile_dir "$name")"
+  if [ -d "$pdir" ]; then
+    rm -rf "$pdir"
+    printf 'Removed container, volumes, and profile "%s" (%s).\n' "$name" "$pdir"
+  else
+    printf 'Profile "%s" was not found at %s (container/volumes cleaned).\n' "$name" "$pdir"
+  fi
+}
+
+cmd_list() {
+  need_podman
+  printf '%-20s %-12s %s\n' "PROFILE" "STATUS" "PATH"
+  if [ ! -d "$PROFILES_ROOT" ]; then
+    return 0
+  fi
+  for dir in "$PROFILES_ROOT"/*; do
+    [ -d "$dir" ] || continue
+    name="$(basename "$dir")"
+    cname="$(container_name "$name")"
+    status="$(podman inspect -f '{{.State.Status}}' "$cname" 2>/dev/null || echo 'not created')"
+    printf '%-20s %-12s %s\n' "$name" "$status" "$dir"
+  done
+}
+
+cmd_up() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  shift
+
+  image="$DEFAULT_IMAGE"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --image)
+        shift
+        [ "$#" -gt 0 ] || die "--image requires an argument"
+        image="$1"
+        ;;
+      *)
+        die "unknown option for up: $1"
+        ;;
+    esac
+    shift
+  done
+
+  pdir="$(profile_dir "$name")"
+  [ -d "$pdir" ] || die "profile '$name' does not exist; run: devbox profile new $name"
+
+  cname="$(container_name "$name")"
+  if is_running "$name"; then
+    printf 'Container %s is already running.\n' "$cname"
+    return 0
+  fi
+
+  if container_exists "$name"; then
+    printf 'Starting existing container %s...\n' "$cname"
+    podman start "$cname" >/dev/null
+    return 0
+  fi
+
+  # Ensure subdirs exist (safe when upgrading profile layout)
+  mkdir -p \
+    "$pdir/aws" "$pdir/kube" "$pdir/ssh" "$pdir/glab-cli" "$pdir/git" \
+    "$pdir/ca" "$pdir/recipes" \
+    "$pdir/state/ezlo" "$pdir/state/zsh" "$pdir/state/nvim"
+  chmod 0700 "$pdir/ssh"
+
+  sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
+  sock_exists="$(podman info --format '{{.Host.RemoteSocket.Exists}}' 2>/dev/null || echo false)"
+  os_name="$(uname -s)"
+
+  extra_dns="$(read_env_var "$pdir/env" "DEVBOX_DNS")"
+  extra_dns_search="$(read_env_var "$pdir/env" "DEVBOX_DNS_SEARCH")"
+  extra_ports="$(read_env_var "$pdir/env" "DEVBOX_EXTRA_PORTS")"
+
+  set -- \
+    --name "$cname" \
+    --hostname "$name" \
+    --init \
+    --detach-keys="" \
+    --tz=local \
+    -e "TERM=${TERM:-xterm-kitty}" \
+    -e "COLORTERM=truecolor" \
+    -e "DEVBOX_PROFILE=$name" \
+    --env-file "$pdir/env" \
+    -v "$pdir/aws:/home/dev/.aws" \
+    -v "$pdir/kube:/home/dev/.kube" \
+    -v "$pdir/ssh:/home/dev/.ssh" \
+    -v "$pdir/glab-cli:/home/dev/.config/glab-cli" \
+    -v "$pdir/git:/home/dev/.config/git/profile" \
+    -v "$pdir/ca:/etc/devbox/ca:ro" \
+    -v "$pdir/recipes:/etc/devbox/profile-recipes:ro" \
+    -v "$pdir/state:/home/dev/.local/state/devbox" \
+    -v "devbox-${name}-cache:/home/dev/.cache"
+
+  if [ "$os_name" = "Linux" ]; then
+    mkdir -p "$SRC_ROOT/$name"
+    set -- "$@" \
+      --userns=keep-id:uid=1000,gid=1000 \
+      --security-opt label=disable \
+      --network=host \
+      -v "$SRC_ROOT/$name:/home/dev/src"
+  else
+    # macOS (Podman Machine): publish common OIDC/OAuth loopback callback ports
+    # and keep source code in a fast VM-native named volume (avoids VirtioFS lag).
+    set -- "$@" \
+      -p 127.0.0.1:8250:8250 \
+      -p 127.0.0.1:8000:8000 \
+      -p 127.0.0.1:7171:7171 \
+      -v "devbox-${name}-src:/home/dev/src"
+
+    if [ -n "$extra_ports" ]; then
+      old_ifs="$IFS"
+      IFS=','
+      for p in $extra_ports; do
+        [ -n "$p" ] || continue
+        set -- "$@" -p "127.0.0.1:${p}:${p}"
+      done
+      IFS="$old_ifs"
+    fi
+  fi
+
+  # Optional per-client split-DNS overrides (useful on corporate VPNs)
+  if [ -n "$extra_dns" ]; then
+    old_ifs="$IFS"
+    IFS=','
+    for d in $extra_dns; do
+      [ -n "$d" ] || continue
+      set -- "$@" --dns "$d"
+    done
+    IFS="$old_ifs"
+  fi
+  if [ -n "$extra_dns_search" ]; then
+    old_ifs="$IFS"
+    IFS=','
+    for ds in $extra_dns_search; do
+      [ -n "$ds" ] || continue
+      set -- "$@" --dns-search "$ds"
+    done
+    IFS="$old_ifs"
+  fi
+
+  if [ -n "$sock" ] && [ "$sock_exists" = "true" ]; then
+    set -- "$@" \
+      -v "$sock:/run/podman/podman.sock" \
+      -e "CONTAINER_HOST=unix:///run/podman/podman.sock" \
+      -e "DOCKER_HOST=unix:///run/podman/podman.sock"
+  else
+    printf 'devbox: warning: Podman remote socket not active; podman-remote inside container will be disabled.\n' >&2
+    if [ "$os_name" = "Linux" ]; then
+      printf 'devbox: tip: run `systemctl --user enable --now podman.socket` then recreate the container.\n' >&2
+    fi
+  fi
+
+  printf 'Creating container %s from %s...\n' "$cname" "$image"
+  podman run -d "$@" "$image" >/dev/null
+  printf 'Started %s. Attach with: devbox attach %s\n' "$cname" "$name"
+}
+
+cmd_attach() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  if ! is_running "$name"; then
+    cmd_up "$name"
+  fi
+  cname="$(container_name "$name")"
+  exec podman exec -it --detach-keys="" \
+    -e "TERM=${TERM:-xterm-kitty}" \
+    -e "COLORTERM=truecolor" \
+    "$cname" tmux new-session -A -s main
+}
+
+cmd_exec() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  shift
+  if [ "${1:-}" = "--" ]; then
+    shift
+  fi
+  [ "$#" -gt 0 ] || die "usage: devbox exec <client> -- <command...>"
+  if ! is_running "$name"; then
+    cmd_up "$name"
+  fi
+  cname="$(container_name "$name")"
+  if [ -t 0 ] && [ -t 1 ]; then
+    exec podman exec -it --detach-keys="" \
+      -e "TERM=${TERM:-xterm-kitty}" \
+      -e "COLORTERM=truecolor" \
+      "$cname" "$@"
+  else
+    exec podman exec "$cname" "$@"
+  fi
+}
+
+cmd_stop() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  cname="$(container_name "$name")"
+  podman stop "$cname" >/dev/null
+  printf 'Stopped %s.\n' "$cname"
+}
+
+cmd_rm() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  cname="$(container_name "$name")"
+  podman rm -f "$cname" >/dev/null
+  printf 'Removed container %s (profile data at %s preserved).\n' "$cname" "$(profile_dir "$name")"
+}
+
+cmd_upgrade() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  shift
+
+  image="$DEFAULT_IMAGE"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --image)
+        shift
+        [ "$#" -gt 0 ] || die "--image requires an argument"
+        image="$1"
+        ;;
+      *)
+        die "unknown option for upgrade: $1"
+        ;;
+    esac
+    shift
+  done
+
+  case "$image" in
+    localhost/*)
+      printf 'Using local image %s (skipping pull).\n' "$image"
+      ;;
+    *)
+      printf 'Pulling %s...\n' "$image"
+      podman pull "$image"
+      ;;
+  esac
+
+  if container_exists "$name"; then
+    cmd_rm "$name"
+  fi
+  cmd_up "$name" --image "$image"
+}
+
+cmd_ca_trust_vm() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  pdir="$(profile_dir "$name")"
+  [ -d "$pdir/ca" ] || die "no ca/ directory found for profile '$name'"
+
+  [ "$(uname -s)" = "Darwin" ] || die "ca-trust-vm is only needed on macOS Podman Machine (on Linux, install certs into your host trust store)"
+
+  found=0
+  for cert in "$pdir/ca"/*.crt "$pdir/ca"/*.pem; do
+    [ -f "$cert" ] || continue
+    found=1
+    base="$(basename "$cert")"
+    printf 'Installing %s into Podman Machine trust store...\n' "$base"
+    podman machine ssh "sudo tee /etc/pki/ca-trust/source/anchors/devbox-${name}-${base} >/dev/null" <"$cert"
+  done
+
+  [ "$found" -eq 1 ] || die "no *.crt or *.pem files found in $pdir/ca/"
+  podman machine ssh "sudo update-ca-trust extract"
+  printf 'Podman Machine CA trust store updated. Restarting podman machine recommended if pulls still fail.\n'
+}
+
+cmd_backup() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  pdir="$(profile_dir "$name")"
+  [ -d "$pdir" ] || die "profile '$name' does not exist"
+
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  out="${2:-devbox-${name}-backup-${stamp}.tar.gz}"
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' EXIT INT TERM
+
+  cp -R "$pdir" "$tmpdir/profile"
+  rm -f "$tmpdir/profile/state/ssh-agent.sock" "$tmpdir/profile/state/ssh-agent.env"
+  if podman volume exists "devbox-${name}-src" 2>/dev/null; then
+    printf 'Exporting named volume devbox-%s-src...\n' "$name"
+    podman volume export "devbox-${name}-src" -o "$tmpdir/src-volume.tar"
+  fi
+
+  tar -czf "$out" -C "$tmpdir" .
+  printf 'Backup written to %s\n' "$out"
+}
+
+cmd_restore() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  archive="${2:-}"
+  [ -n "$archive" ] && [ -f "$archive" ] || die "usage: devbox restore <client> <backup.tar.gz>"
+
+  pdir="$(profile_dir "$name")"
+  [ ! -d "$pdir" ] || die "profile '$name' already exists at $pdir; remove or choose a different name first"
+
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' EXIT INT TERM
+  tar -xzf "$archive" -C "$tmpdir"
+
+  [ -d "$tmpdir/profile" ] || die "invalid backup archive (missing profile/ directory)"
+  mkdir -p "$PROFILES_ROOT"
+  cp -R "$tmpdir/profile" "$pdir"
+  chmod 0700 "$pdir/ssh" 2>/dev/null || true
+
+  if [ -f "$tmpdir/src-volume.tar" ]; then
+    printf 'Restoring named volume devbox-%s-src...\n' "$name"
+    podman volume exists "devbox-${name}-src" 2>/dev/null || podman volume create "devbox-${name}-src" >/dev/null
+    podman volume import "devbox-${name}-src" "$tmpdir/src-volume.tar"
+  fi
+
+  printf 'Restored profile "%s" to %s.\n' "$name" "$pdir"
+  printf 'Start with: devbox up %s && devbox attach %s\n' "$name" "$name"
+}
+
+cmd_doctor() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  shift
+  if ! is_running "$name"; then
+    cmd_up "$name"
+  fi
+  cname="$(container_name "$name")"
+  if [ -t 0 ] && [ -t 1 ]; then
+    exec podman exec -it --detach-keys="" \
+      -e "TERM=${TERM:-xterm-kitty}" \
+      -e "COLORTERM=truecolor" \
+      "$cname" /usr/local/lib/devbox/doctor.sh "$@"
+  else
+    exec podman exec "$cname" /usr/local/lib/devbox/doctor.sh "$@"
+  fi
+}
+
+cmd_build() {
+  need_podman
+  tag="${1:-$DEFAULT_IMAGE}"
+  script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+  [ -f "$script_dir/Containerfile" ] || die "Containerfile not found in $script_dir"
+  exec podman build -f "$script_dir/Containerfile" -t "$tag" "$script_dir"
+}
+
+cmd="${1:-}"
+[ -n "$cmd" ] || { usage; exit 1; }
+shift
+
+case "$cmd" in
+  profile)
+    sub="${1:-}"
+    shift || true
+    case "$sub" in
+      new) cmd_profile_new "$@" ;;
+      rm)  cmd_profile_rm "$@" ;;
+      *)   usage; exit 1 ;;
+    esac
+    ;;
+  list)        cmd_list "$@" ;;
+  up)          cmd_up "$@" ;;
+  attach)      cmd_attach "$@" ;;
+  exec)        cmd_exec "$@" ;;
+  stop)        cmd_stop "$@" ;;
+  rm)          cmd_rm "$@" ;;
+  upgrade)     cmd_upgrade "$@" ;;
+  ca-trust-vm) cmd_ca_trust_vm "$@" ;;
+  backup)      cmd_backup "$@" ;;
+  restore)     cmd_restore "$@" ;;
+  doctor)      cmd_doctor "$@" ;;
+  build)       cmd_build "$@" ;;
+  -h|--help|help) usage ;;
+  *) usage; exit 1 ;;
+esac

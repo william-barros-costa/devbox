@@ -1,0 +1,139 @@
+name: Build and Push Multi-Arch devbox Image
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  schedule:
+    # Weekly rebuild for Debian security patches and tool updates
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts
+        run: |
+          sh -n bin/devbox
+          sh -n bin/devbox-open
+          sh -n scripts/entrypoint.sh
+          bash -n scripts/doctor.sh
+
+      - name: Install Podman (if missing)
+        run: |
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends podman
+          fi
+          podman --version
+
+      - name: Compute image reference
+        id: meta
+        run: |
+          repo_lower="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          short_sha="$(git rev-parse --short=8 HEAD)"
+          echo "image=${REGISTRY}/${repo_lower}" >> "${GITHUB_OUTPUT}"
+          echo "short_sha=${short_sha}" >> "${GITHUB_OUTPUT}"
+          echo "arch_tag=${REGISTRY}/${repo_lower}:sha-${short_sha}-${{ matrix.arch }}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build native ${{ matrix.arch }} image (includes ezlo check + baked Neovim)
+        run: |
+          podman build \
+            --platform "linux/${{ matrix.arch }}" \
+            -f Containerfile \
+            -t "${{ steps.meta.outputs.arch_tag }}" \
+            .
+
+      - name: Smoke-test built image
+        run: |
+          podman run --rm --entrypoint "" "${{ steps.meta.outputs.arch_tag }}" sh -c '
+            set -eu
+            ezlo check
+            tmux -V
+            nvim --version | head -n 1
+            tofu version | head -n 1
+            cha --version
+            podman-tui version
+            k9s version --short
+            glab --version
+            aws --version
+            /usr/local/lib/devbox/doctor.sh --tls https://github.com
+          '
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push per-architecture image
+        if: github.event_name != 'pull_request'
+        run: |
+          podman push "${{ steps.meta.outputs.arch_tag }}"
+
+  manifest:
+    name: Publish Multi-Arch Manifest
+    needs: [build]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Podman (if missing)
+        run: |
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends podman
+          fi
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and push multi-arch manifest (latest + dated rollback tag)
+        run: |
+          repo_lower="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          short_sha="$(git rev-parse --short=8 HEAD)"
+          date_tag="$(date -u +%Y%m%d)-${short_sha}"
+          image="${REGISTRY}/${repo_lower}"
+
+          podman manifest create "${image}:latest"
+          podman manifest add "${image}:latest" "docker://${image}:sha-${short_sha}-amd64"
+          podman manifest add "${image}:latest" "docker://${image}:sha-${short_sha}-arm64"
+
+          podman manifest push --all "${image}:latest" "docker://${image}:latest"
+          podman manifest push --all "${image}:latest" "docker://${image}:${date_tag}"
+          podman manifest push --all "${image}:latest" "docker://${image}:sha-${short_sha}"

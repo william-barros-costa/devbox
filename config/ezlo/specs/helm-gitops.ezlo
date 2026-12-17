@@ -1,0 +1,122 @@
+# Helm, ArgoCD, and Flux GitOps completion specs & recipes
+
+type helm_context
+  $ kubectl config get-contexts -o name 2>/dev/null
+  cols context
+  cache 5s
+
+type helm_namespace
+  $ kubectl get namespaces -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}' 2>/dev/null
+  cols name phase
+  insert name
+  show name phase
+  cache 10s
+
+type helm_release(ns = opt.namespace)
+  $ helm list ${ns:+-n "$ns"} --short 2>/dev/null
+  cols release
+  cache 5s
+
+type argocd_app
+  $ argocd app list -o name 2>/dev/null
+  cols app
+  cache 10s
+
+cmd helm "Kubernetes package manager"
+  opt -n --namespace <namespace> helm_namespace "Namespace scope" global
+  opt --kube-context <context> helm_context "Kubeconfig context" global
+
+cmd helm list "List Helm releases"
+  alias ls
+  effect read
+  opt -A --all-namespaces "List releases across all namespaces"
+
+cmd helm template "Locally render chart templates"
+  effect read
+  opt -f --values <file...> path "Values YAML file"
+  arg <release>
+  arg <chart> path
+
+cmd helm upgrade "Upgrade or install a Helm release"
+  effect remote
+  opt -i --install "Install if release does not exist"
+  opt --create-namespace "Create namespace if missing"
+  opt -f --values <file...> path "Values YAML file"
+  opt --atomic "Rollback on failure"
+  opt --wait "Wait until resources are ready"
+  opt --dry-run "Simulate an upgrade" dryrun
+  arg <release> helm_release
+  arg <chart> path
+
+  recipe "Dry-run Helm upgrade with values file"
+    $ helm upgrade --install --dry-run -n <namespace> -f <values> <release> <chart>
+    arg <namespace> helm_namespace
+    arg <values> file
+    arg <release> helm_release(ns = arg.namespace)
+    arg <chart> path
+
+cmd helm uninstall "Uninstall a Helm release"
+  alias del
+  effect destroy
+  opt --dry-run "Simulate uninstall" dryrun
+  opt --keep-history "Retain release history"
+  arg <release> helm_release
+
+cmd helm history "Fetch release history"
+  effect read
+  arg <release> helm_release
+
+cmd helm rollback "Roll back a release to a previous revision"
+  effect remote
+  opt --dry-run "Simulate rollback" dryrun
+  arg <release> helm_release
+  arg [revision]
+
+cmd argocd "ArgoCD GitOps CLI"
+  effect read
+
+cmd argocd app "Manage ArgoCD applications"
+  effect read
+
+cmd argocd app list "List ArgoCD applications"
+  effect read
+
+cmd argocd app diff "Diff live state against target Git state"
+  effect read
+  arg <app> argocd_app
+
+  recipe "Preview ArgoCD diff for an application"
+    $ argocd app diff <app>
+    arg <app> argocd_app
+
+cmd argocd app sync "Sync an ArgoCD application"
+  effect remote
+  opt --prune "Delete resources no longer in Git" effect destroy
+  opt --dry-run "Preview sync without applying" dryrun
+  arg <app> argocd_app
+
+  recipe "Sync ArgoCD app safely without pruning"
+    $ argocd app sync <app> --prune=false
+    arg <app> argocd_app
+
+cmd argocd app delete "Delete an ArgoCD application"
+  effect destroy
+  opt --cascade "Delete app and all managed resources"
+  arg <app> argocd_app
+
+cmd flux "Flux GitOps CLI"
+  effect read
+
+cmd flux get "Print Flux resources"
+  effect read
+  opt -A --all-namespaces "List across all namespaces"
+  arg <kind> = all | kustomizations | helmreleases | sources | git
+
+cmd flux reconcile "Reconcile a Flux resource immediately"
+  effect remote
+  opt --with-source "Also reconcile referenced source"
+  arg <kind> = kustomization | helmrelease | source
+  arg <name>
+
+  recipe "Reconcile Flux kustomization with its Git source"
+    $ flux reconcile kustomization <name> --with-source
