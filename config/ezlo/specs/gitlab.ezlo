@@ -1,5 +1,13 @@
 # GitLab CLI (glab) completion specs & recipes
 
+type gitlab_repo
+  $ glab api 'projects?membership=true&simple=true&per_page=100&order_by=last_activity_at' 2>/dev/null | jq -r '.[] | [.ssh_url_to_repo, .path_with_namespace, ((.description // "") | gsub("[\r\n\t]+"; " "))] | @tsv'
+  cols url repo desc
+  insert url
+  show repo desc
+  preview `glab repo view "$repo" 2>&1 | head -n 35`
+  cache 5m
+
 type glab_mr
   $ glab mr list --per-page 20 2>/dev/null | awk '/^!/{gsub(/^!/,"",$1); title=$0; sub(/^[^ ]+[[:space:]]+/,"",title); print $1 "\t" title}'
   cols id title
@@ -91,6 +99,27 @@ cmd glab ci trace "Stream live logs of a CI job"
 cmd glab ci retry "Retry a failed CI job"
   effect remote
   arg <job_id>
+
+cmd git clone "Clone a repository (with live GitLab SSH repo suggestions)"
+  effect write
+  arg <repository> gitlab_repo
+  arg [directory] dir
+
+  recipe "Fuzzy-clone a GitLab repository (SSH)"
+    $ git clone <repo>
+    arg <repo> gitlab_repo
+
+cmd glab repo "Work with GitLab repositories"
+  effect read
+
+cmd glab repo clone "Clone a GitLab repository"
+  effect write
+  arg <repo> gitlab_repo
+  arg [dir] dir
+
+  recipe "Clone a GitLab repo via glab"
+    $ glab repo clone <repo>
+    arg <repo> gitlab_repo
 
 cmd glab issue "Manage GitLab issues"
   effect read

@@ -8,6 +8,25 @@ type aws_profile
 type aws_region
   values us-east-1 us-east-2 us-west-2 eu-west-1 eu-west-2 eu-central-1 ap-southeast-1 ap-northeast-1 sa-east-1
 
+type aws_eks_cluster(profile = opt.profile | env.AWS_PROFILE, region = opt.region | env.AWS_REGION)
+  $ aws ${profile:+--profile "$profile"} ${region:+--region "$region"} eks list-clusters --output json 2>/dev/null | jq -r '.clusters[]'
+  cols cluster
+  cache 2m
+
+type aws_ec2_instance(profile = opt.profile | env.AWS_PROFILE, region = opt.region | env.AWS_REGION)
+  $ aws ${profile:+--profile "$profile"} ${region:+--region "$region"} ec2 describe-instances --filters Name=instance-state-name,Values=running --query 'Reservations[].Instances[].[InstanceId, (Tags[?Key==`Name`].Value | [0]), PrivateIpAddress, InstanceType]' --output text 2>/dev/null
+  cols id name ip kind
+  insert id
+  show id name ip kind
+  cache 30s
+
+type aws_s3_bucket(profile = opt.profile | env.AWS_PROFILE)
+  $ aws ${profile:+--profile "$profile"} s3 ls 2>/dev/null | awk '{print "s3://" $3 "/\t" $1}'
+  cols uri created
+  insert uri
+  show uri created
+  cache 2m
+
 cmd aws "AWS CLI v2"
   opt --profile <profile> aws_profile "Named AWS profile" global
   opt --region <region> aws_region "AWS region override" global
@@ -40,24 +59,26 @@ cmd aws eks "Amazon EKS management"
 
 cmd aws eks update-kubeconfig "Write EKS cluster context into kubeconfig"
   effect write
-  opt --name <cluster> "EKS cluster name" required
+  opt --name <cluster> aws_eks_cluster "EKS cluster name" required
   opt --alias <alias> "Friendly kubeconfig context alias"
 
   recipe "Add an EKS cluster to kubeconfig with an explicit alias"
     $ aws eks update-kubeconfig --name <cluster> --region <region> --alias <alias> --profile <profile>
-    arg <region> aws_region
     arg <profile> aws_profile
+    arg <region> aws_region
+    arg <cluster> aws_eks_cluster(profile = arg.profile, region = arg.region)
 
 cmd aws ssm "AWS Systems Manager"
   effect read
 
 cmd aws ssm start-session "Open an interactive SSM shell without SSH"
   effect remote
-  opt --target <instance_id> "EC2 instance or managed node ID" required
+  opt --target <instance_id> aws_ec2_instance "EC2 instance or managed node ID" required
 
-  recipe "Start an SSM session to an EC2 instance"
+  recipe "Start an SSM session to a running EC2 instance"
     $ aws ssm start-session --target <instance_id> --profile <profile>
     arg <profile> aws_profile
+    arg <instance_id> aws_ec2_instance(profile = arg.profile)
 
 cmd aws s3 "Amazon S3 high-level file commands"
   effect read
@@ -66,7 +87,7 @@ cmd aws s3 ls "List S3 buckets or objects"
   effect read
   opt --recursive "List recursively"
   opt --human-readable "Human-readable sizes"
-  arg [s3_uri]
+  arg [s3_uri] aws_s3_bucket
 
 cmd aws s3 cp "Copy files to or from S3"
   effect remote

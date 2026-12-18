@@ -11,8 +11,8 @@ dirs = [
 ]
 
 [generators]
-# Strict timeout so slow K8s/AWS API calls never freeze typing
-timeout = "800ms"
+# Async background timeout; cold AWS/GitLab API fetches succeed cleanly and cache for minutes
+timeout = "3s"
 
 [complete]
 min_chars = 2

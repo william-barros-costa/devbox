@@ -46,6 +46,19 @@ type k8s_secret(ns = opt.namespace)
   show name kind data
   cache 10s
 
+type k8s_resource_name(kind = arg.resource, ns = opt.namespace)
+  $ kubectl ${ns:+-n "$ns"} get "$kind" --no-headers 2>/dev/null | awk '{print $1 "\t" $2 "\t" $3}'
+  cols name col2 col3
+  insert name
+  show name col2 col3
+  preview `kubectl ${ns:+-n "$ns"} describe "$kind" "$name" 2>&1 | head -n 40`
+  cache 5s
+
+type k8s_pod_container(pod = arg.pod, ns = opt.namespace)
+  $ kubectl ${ns:+-n "$ns"} get pod "$pod" -o jsonpath='{range .spec.containers[*]}{.name}{"\n"}{end}' 2>/dev/null
+  cols container
+  cache 10s
+
 type k8s_resource
   values pods deployments services ingresses configmaps secrets jobs cronjobs statefulsets daemonsets nodes namespaces events pv pvc
 
@@ -67,28 +80,38 @@ cmd kubectl get "Display one or many resources"
   opt -w --watch "Watch for changes"
   opt --show-labels "Show all labels"
   arg <resource> k8s_resource
-  arg [name...]
+  arg [name...] k8s_resource_name
 
 cmd kubectl describe "Show detailed state of a resource"
   effect read
   arg <resource> k8s_resource
-  arg [name]
+  arg [name] k8s_resource_name
 
 cmd kubectl logs "Print logs for a container in a pod"
   effect read
   opt -f --follow "Stream logs live"
   opt -p --previous "Logs for previous terminated container"
-  opt -c --container <container> "Container name"
+  opt -c --container <container> k8s_pod_container "Container name"
   opt --tail <lines> = 50 | 200 | 1000 "Lines of recent log output"
   opt --since <duration> = 5m | 15m | 1h | 24h "Only return logs newer than duration"
   arg <pod> k8s_pod
+
+  recipe "Follow logs of a pod interactively"
+    $ kubectl logs -f --tail 200 -n <namespace> <pod>
+    arg <namespace> k8s_namespace
+    arg <pod> k8s_pod(ns = arg.namespace)
 
 cmd kubectl exec "Execute a command in a container"
   effect remote
   opt -i --stdin "Pass stdin to container"
   opt -t --tty "Allocate a TTY"
-  opt -c --container <container> "Container name"
+  opt -c --container <container> k8s_pod_container "Container name"
   arg <pod> k8s_pod
+
+  recipe "Open an interactive shell inside a running pod"
+    $ kubectl exec -it -n <namespace> <pod> -- sh
+    arg <namespace> k8s_namespace
+    arg <pod> k8s_pod(ns = arg.namespace)
 
 cmd kubectl debug "Create ephemeral debugging container"
   effect remote
@@ -126,7 +149,7 @@ cmd kubectl delete "Delete Kubernetes resources"
   opt --grace-period <seconds> = 0 | 30 "Grace period in seconds"
   opt --dry-run <mode> k8s_dryrun "Preview delete without persisting" dryrun
   arg [resource] k8s_resource
-  arg [name...]
+  arg [name...] k8s_resource_name
 
 cmd kubectl rollout "Manage rollouts of workloads"
   effect remote
