@@ -1,12 +1,20 @@
 # Conflict-free Zsh config for devbox (prepared for ezlo in Phase 2)
 
-# 1. Core paths & corporate CA bundle
+# 1. Core paths, live profile env, & corporate CA bundle
 export PATH="/opt/mise/shims:/opt/npm-global/bin:/opt/uv-tools/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export EDITOR="nvim"
 export VISUAL="nvim"
 export BROWSER="/usr/local/bin/devbox-open"
 export TENV_ROOT="${HOME}/.cache/tenv"
 export TENV_AUTO_INSTALL=true
+export JIRA_CONFIG_FILE="${HOME}/.local/state/devbox/jira/config.yml"
+
+# Source live profile env file (allows `devbox setup` env updates without restarting container)
+if [[ -r /etc/devbox/profile.env ]]; then
+  set -a
+  source /etc/devbox/profile.env 2>/dev/null || true
+  set +a
+fi
 
 CA_BUNDLE="${HOME}/.local/state/devbox/ca-bundle.pem"
 if [[ -s "${CA_BUNDLE}" ]]; then
@@ -20,10 +28,13 @@ if [[ -s "${CA_BUNDLE}" ]]; then
   export UV_NATIVE_TLS=1
 fi
 
-# 2. Attach to container ssh-agent socket started by entrypoint.sh
-SSH_AGENT_SOCK="${HOME}/.local/state/devbox/ssh-agent.sock"
+# 2. Attach to container ssh-agent socket & configure GPG terminal pinentry
+SSH_AGENT_SOCK="/tmp/devbox-ssh-agent.sock"
 if [[ -S "${SSH_AGENT_SOCK}" ]]; then
   export SSH_AUTH_SOCK="${SSH_AGENT_SOCK}"
+fi
+if [[ -t 0 ]]; then
+  export GPG_TTY="$(tty 2>/dev/null || true)"
 fi
 
 # 3. Client-isolated Zsh history & ezlo learning database

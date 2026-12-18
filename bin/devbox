@@ -25,6 +25,21 @@ Profile & Lifecycle Commands:
   rm <client>                       Remove devbox-<client> container (keeps profile data & volumes)
   upgrade <client> [--image <ref>]  Pull remote image (if applicable) and recreate container cleanly
 
+Client Onboarding & Credential Setup:
+  setup <client> all                Guided setup wizard (git, ssh, gitlab, gpg, aws, jira)
+  setup <client> git [--name "..."] [--email "..."]
+                                    Configure client Git name & email
+  setup <client> ssh [--from <privkey>] [--host <host>] [--name <id_ed25519>]
+                                    Import or generate SSH key, write ssh/config, load into ssh-agent
+  setup <client> gitlab [--host <gitlab.com>] [--key <id_ed25519>] [--no-ssh-upload]
+                                    Authenticate glab via PAT and upload profile SSH key to GitLab
+  setup <client> gpg [--from <key.asc> | --key-id <host_id>] [--sign] [--gitlab-upload]
+                                    Import or generate GPG key, enable Git signing, optional GitLab upload
+  setup <client> aws [--profile <name>] [--static]
+                                    Configure AWS SSO (--use-device-code) or static keys & default profile
+  setup <client> jira [--auth basic|bearer]
+                                    Save Jira token in profile env (0600) and run `jira init`
+
 Corporate & Portability Commands:
   doctor <client> [--tls <url>] [--visual]
                                     Run health, multi-ecosystem TLS, Podman, and auth checks
@@ -72,6 +87,15 @@ container_exists() {
   podman container exists "$cname" 2>/dev/null
 }
 
+ensure_running() {
+  name="$1"
+  pdir="$(profile_dir "$name")"
+  [ -d "$pdir" ] || die "profile '$name' does not exist; run: devbox profile new $name"
+  if ! is_running "$name"; then
+    cmd_up "$name"
+  fi
+}
+
 # Safely extract a KEY=VALUE from profiles/<client>/env without executing shell code
 read_env_var() {
   file="$1"
@@ -89,6 +113,93 @@ read_env_var() {
   ' "$file"
 }
 
+# Safely set/update KEY=VALUE in profiles/<client>/env with 0600 permissions
+set_env_var() {
+  file="$1"
+  key="$2"
+  val="$3"
+  tmp="${file}.tmp.$$"
+  if [ -f "$file" ]; then
+    awk -v k="$key" -v v="$val" '
+      BEGIN { found = 0 }
+      $0 ~ "^" k "=" { print k "=" v; found = 1; next }
+      { print }
+      END { if (!found) print k "=" v }
+    ' "$file" >"$tmp"
+  else
+    printf '%s=%s\n' "$key" "$val" >"$tmp"
+  fi
+  mv "$tmp" "$file"
+  chmod 0600 "$file"
+}
+
+prompt_val() {
+  label="$1"
+  default="${2:-}"
+  if [ -n "$default" ]; then
+    printf '%s [%s]: ' "$label" "$default" >&2
+  else
+    printf '%s: ' "$label" >&2
+  fi
+  IFS= read -r ans || ans=""
+  if [ -n "$ans" ]; then
+    printf '%s\n' "$ans"
+  else
+    printf '%s\n' "$default"
+  fi
+}
+
+prompt_secret() {
+  label="$1"
+  printf '%s: ' "$label" >&2
+  if [ -t 0 ]; then
+    stty -echo 2>/dev/null || true
+    IFS= read -r secret || secret=""
+    stty echo 2>/dev/null || true
+    printf '\n' >&2
+  else
+    IFS= read -r secret || secret=""
+  fi
+  printf '%s' "$secret"
+}
+
+prompt_yes_no() {
+  label="$1"
+  default="${2:-y}"
+  if [ "$default" = "y" ]; then
+    printf '%s [Y/n]: ' "$label" >&2
+  else
+    printf '%s [y/N]: ' "$label" >&2
+  fi
+  IFS= read -r ans || ans=""
+  case "${ans:-$default}" in
+    y|Y|yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+ensure_ssh_config_host() {
+  pdir="$1"
+  host="$2"
+  key_name="$3"
+  cfg="$pdir/ssh/config"
+
+  touch "$cfg"
+  chmod 0600 "$cfg"
+  if grep -Eq "^[[:space:]]*Host[[:space:]]+${host}[[:space:]]*$" "$cfg" 2>/dev/null; then
+    return 0
+  fi
+
+  cat >>"$cfg" <<EOF
+
+Host ${host}
+    AddKeysToAgent yes
+    IdentitiesOnly yes
+    IdentityFile ~/.ssh/${key_name}
+EOF
+  chmod 0600 "$cfg"
+}
+
 cmd_profile_new() {
   name="${1:-}"
   validate_profile "$name"
@@ -103,17 +214,20 @@ cmd_profile_new() {
     "$pdir/aws" \
     "$pdir/kube" \
     "$pdir/ssh" \
+    "$pdir/gnupg" \
     "$pdir/glab-cli" \
     "$pdir/git" \
     "$pdir/ca" \
     "$pdir/recipes" \
     "$pdir/state/ezlo" \
     "$pdir/state/zsh" \
-    "$pdir/state/nvim"
-  chmod 0700 "$pdir/ssh"
+    "$pdir/state/nvim" \
+    "$pdir/state/jira" \
+    "$pdir/state/granted"
+  chmod 0700 "$pdir/ssh" "$pdir/gnupg"
 
   cat >"$pdir/env" <<EOF
-# Client-specific environment for "$name" (loaded via podman --env-file)
+# Client-specific environment for "$name" (loaded via podman --env-file & sourced by zsh)
 # Uncomment and edit as needed for this client:
 # AWS_PROFILE=${name}-dev
 # HTTP_PROXY=http://proxy.corp:8080
@@ -122,6 +236,7 @@ cmd_profile_new() {
 # https_proxy=http://proxy.corp:8080
 NO_PROXY=localhost,127.0.0.1,169.254.169.254,.svc,.cluster.local
 no_proxy=localhost,127.0.0.1,169.254.169.254,.svc,.cluster.local
+JIRA_CONFIG_FILE=/home/dev/.local/state/devbox/jira/config.yml
 
 # Optional networking, mounts & doctor overrides (comma-separated, parsed by devbox launcher):
 # DEVBOX_MOUNTS=~/Documents/${name}:/home/dev/notes
@@ -130,6 +245,7 @@ no_proxy=localhost,127.0.0.1,169.254.169.254,.svc,.cluster.local
 # DEVBOX_EXTRA_PORTS=9000,8443
 # DEVBOX_DOCTOR_TLS_URL=https://gitlab.${name}.internal
 EOF
+  chmod 0600 "$pdir/env"
 
   cat >"$pdir/git/profile.gitconfig" <<EOF
 # Client-specific Git identity for "$name"
@@ -149,12 +265,11 @@ Created profile "$name" at:
   $pdir
 
 Next steps:
-  1. Edit $pdir/git/profile.gitconfig (work email / signing key)
-  2. Edit $pdir/env (proxy / DNS / default AWS_PROFILE if needed)
-  3. Drop any corporate root CA *.crt files into $pdir/ca/
-     (On macOS, also run: devbox ca-trust-vm $name)
-  4. Start & attach: devbox up $name && devbox attach $name
-  5. Verify setup:   devbox doctor $name
+  1. Start container:     devbox up $name
+  2. Configure accounts:  devbox setup $name all
+     (or individually: git, ssh, gitlab, gpg, aws, jira)
+  3. Attach to terminal:  devbox attach $name
+  4. Verify everything:   devbox doctor $name
 EOF
 }
 
@@ -241,10 +356,12 @@ cmd_up() {
 
   # Ensure subdirs exist (safe when upgrading profile layout)
   mkdir -p \
-    "$pdir/aws" "$pdir/kube" "$pdir/ssh" "$pdir/glab-cli" "$pdir/git" \
+    "$pdir/aws" "$pdir/kube" "$pdir/ssh" "$pdir/gnupg" "$pdir/glab-cli" "$pdir/git" \
     "$pdir/ca" "$pdir/recipes" \
-    "$pdir/state/ezlo" "$pdir/state/zsh" "$pdir/state/nvim"
-  chmod 0700 "$pdir/ssh"
+    "$pdir/state/ezlo" "$pdir/state/zsh" "$pdir/state/nvim" \
+    "$pdir/state/jira" "$pdir/state/granted"
+  chmod 0700 "$pdir/ssh" "$pdir/gnupg"
+  [ -f "$pdir/env" ] && chmod 0600 "$pdir/env"
 
   sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
   sock="${sock#unix://}"
@@ -267,9 +384,11 @@ cmd_up() {
     -e "COLORTERM=truecolor" \
     -e "DEVBOX_PROFILE=$name" \
     --env-file "$pdir/env" \
+    -v "$pdir/env:/etc/devbox/profile.env:ro" \
     -v "$pdir/aws:/home/dev/.aws" \
     -v "$pdir/kube:/home/dev/.kube" \
     -v "$pdir/ssh:/home/dev/.ssh" \
+    -v "$pdir/gnupg:/home/dev/.gnupg" \
     -v "$pdir/glab-cli:/home/dev/.config/glab-cli" \
     -v "$pdir/git:/home/dev/.config/git/profile" \
     -v "$pdir/ca:/etc/devbox/ca:ro" \
@@ -362,9 +481,7 @@ cmd_attach() {
   need_podman
   name="${1:-}"
   validate_profile "$name"
-  if ! is_running "$name"; then
-    cmd_up "$name"
-  fi
+  ensure_running "$name"
   cname="$(container_name "$name")"
   exec podman exec -it --detach-keys="" \
     -e "TERM=${TERM:-xterm-kitty}" \
@@ -381,9 +498,7 @@ cmd_exec() {
     shift
   fi
   [ "$#" -gt 0 ] || die "usage: devbox exec <client> -- <command...>"
-  if ! is_running "$name"; then
-    cmd_up "$name"
-  fi
+  ensure_running "$name"
   cname="$(container_name "$name")"
   if [ -t 0 ] && [ -t 1 ]; then
     exec podman exec -it --detach-keys="" \
@@ -450,6 +565,352 @@ cmd_upgrade() {
   cmd_up "$name" --image "$image"
 }
 
+# --- Client Onboarding: devbox setup <client> <git|ssh|gitlab|gpg|aws|jira|all> ---
+
+setup_git() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  cname="$(container_name "$name")"
+
+  gname=""
+  gemail=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --name)  shift; gname="${1:-}" ;;
+      --email) shift; gemail="${1:-}" ;;
+      *) die "unknown option for setup git: $1" ;;
+    esac
+    shift
+  done
+
+  cur_name="$(podman exec "$cname" git config -f /home/dev/.config/git/profile/profile.gitconfig --get user.name 2>/dev/null || true)"
+  cur_email="$(podman exec "$cname" git config -f /home/dev/.config/git/profile/profile.gitconfig --get user.email 2>/dev/null || true)"
+
+  [ -n "$gname" ]  || gname="$(prompt_val "Git user.name for '$name'" "$cur_name")"
+  [ -n "$gemail" ] || gemail="$(prompt_val "Git user.email for '$name'" "$cur_email")"
+
+  [ -n "$gname" ]  && podman exec "$cname" git config -f /home/dev/.config/git/profile/profile.gitconfig user.name "$gname"
+  [ -n "$gemail" ] && podman exec "$cname" git config -f /home/dev/.config/git/profile/profile.gitconfig user.email "$gemail"
+
+  printf 'Configured Git identity for "%s": %s <%s>\n' "$name" "$gname" "$gemail"
+}
+
+setup_ssh() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  from_key=""
+  ssh_host="*"
+  key_name="id_ed25519"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --from) shift; from_key="${1:-}" ;;
+      --host) shift; ssh_host="${1:-}" ;;
+      --name) shift; key_name="${1:-}" ;;
+      *) die "unknown option for setup ssh: $1" ;;
+    esac
+    shift
+  done
+
+  mkdir -p "$pdir/ssh"
+  chmod 0700 "$pdir/ssh"
+
+  if [ -z "$from_key" ] && [ -t 0 ]; then
+    if prompt_yes_no "Import an existing SSH private key from this host? (No = generate new ed25519 key)" "n"; then
+      from_key="$(prompt_val "Path to existing host SSH private key" "$HOME/.ssh/id_ed25519")"
+    fi
+  fi
+
+  case "$from_key" in
+    "~/"*) from_key="${HOME}/${from_key#~/}" ;;
+  esac
+
+  if [ -n "$from_key" ]; then
+    [ -f "$from_key" ] || die "SSH key not found: $from_key"
+    cp "$from_key" "$pdir/ssh/$key_name"
+    chmod 0600 "$pdir/ssh/$key_name"
+    if [ -f "${from_key}.pub" ]; then
+      cp "${from_key}.pub" "$pdir/ssh/${key_name}.pub"
+      chmod 0644 "$pdir/ssh/${key_name}.pub"
+    else
+      podman exec -it "$cname" sh -c "ssh-keygen -y -f /home/dev/.ssh/${key_name} > /home/dev/.ssh/${key_name}.pub && chmod 0644 /home/dev/.ssh/${key_name}.pub"
+    fi
+    printf 'Imported SSH key to %s/ssh/%s\n' "$pdir" "$key_name"
+  else
+    if [ -f "$pdir/ssh/$key_name" ]; then
+      printf 'SSH key %s/ssh/%s already exists (keeping existing key).\n' "$pdir" "$key_name"
+    else
+      cur_email="$(podman exec "$cname" git config -f /home/dev/.config/git/profile/profile.gitconfig --get user.email 2>/dev/null || printf '%s@devbox' "$name")"
+      if [ -t 0 ]; then
+        podman exec -it --detach-keys="" "$cname" ssh-keygen -t ed25519 -f "/home/dev/.ssh/${key_name}" -C "$cur_email"
+      else
+        podman exec "$cname" ssh-keygen -t ed25519 -N "" -f "/home/dev/.ssh/${key_name}" -C "$cur_email"
+      fi
+    fi
+  fi
+
+  ensure_ssh_config_host "$pdir" "$ssh_host" "$key_name"
+
+  # Load key into the running container's ssh-agent right away
+  if [ -t 0 ]; then
+    printf 'Loading ~/.ssh/%s into container ssh-agent...\n' "$key_name"
+    podman exec -it --detach-keys="" -e "SSH_AUTH_SOCK=/tmp/devbox-ssh-agent.sock" \
+      "$cname" ssh-add "/home/dev/.ssh/${key_name}" || true
+  else
+    podman exec -e "SSH_AUTH_SOCK=/tmp/devbox-ssh-agent.sock" -e "SSH_ASKPASS_REQUIRE=never" \
+      "$cname" ssh-add "/home/dev/.ssh/${key_name}" </dev/null >/dev/null 2>&1 || true
+  fi
+
+  printf '\nPublic key (%s/ssh/%s.pub):\n' "$pdir" "$key_name"
+  cat "$pdir/ssh/${key_name}.pub"
+}
+
+setup_gitlab() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  gl_host=""
+  gl_token=""
+  key_name="id_ed25519"
+  upload_ssh="yes"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --host)          shift; gl_host="${1:-}" ;;
+      --token)         shift; gl_token="${1:-}" ;;
+      --key)           shift; key_name="${1:-}" ;;
+      --no-ssh-upload) upload_ssh="no" ;;
+      *) die "unknown option for setup gitlab: $1" ;;
+    esac
+    shift
+  done
+
+  [ -n "$gl_host" ]  || gl_host="$(prompt_val "GitLab hostname" "gitlab.com")"
+  [ -n "$gl_token" ] || gl_token="$(prompt_secret "GitLab Personal Access Token (scopes: api, read_repository, write_repository)")"
+  [ -n "$gl_token" ] || die "GitLab PAT cannot be empty"
+
+  printf '%s\n' "$gl_token" | podman exec -i "$cname" \
+    glab auth login --hostname "$gl_host" --git-protocol ssh --api-protocol https --stdin
+
+  podman exec "$cname" glab auth status --hostname "$gl_host" || true
+
+  if [ "$upload_ssh" = "yes" ]; then
+    if [ ! -f "$pdir/ssh/${key_name}.pub" ]; then
+      printf 'No SSH public key found at %s/ssh/%s.pub; creating one first...\n' "$pdir" "$key_name"
+      setup_ssh "$name" --name "$key_name" --host "$gl_host"
+    else
+      ensure_ssh_config_host "$pdir" "$gl_host" "$key_name"
+    fi
+
+    printf 'Uploading ~/.ssh/%s.pub to GitLab (%s) as "devbox-%s"...\n' "$key_name" "$gl_host" "$name"
+    podman exec -e "GITLAB_HOST=${gl_host}" "$cname" \
+      glab ssh-key add "/home/dev/.ssh/${key_name}.pub" -t "devbox-${name}" --replace
+
+    printf 'Testing SSH connection to git@%s...\n' "$gl_host"
+    podman exec -e "SSH_AUTH_SOCK=/tmp/devbox-ssh-agent.sock" "$cname" \
+      ssh -T -o StrictHostKeyChecking=accept-new -o BatchMode=yes "git@${gl_host}" || true
+  fi
+}
+
+setup_gpg() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  from_file=""
+  host_key_id=""
+  enable_sign=""
+  gitlab_upload=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --from)          shift; from_file="${1:-}" ;;
+      --key-id)        shift; host_key_id="${1:-}" ;;
+      --sign)          enable_sign="yes" ;;
+      --gitlab-upload) gitlab_upload="yes" ;;
+      *) die "unknown option for setup gpg: $1" ;;
+    esac
+    shift
+  done
+
+  mkdir -p "$pdir/gnupg"
+  chmod 0700 "$pdir/gnupg"
+
+  if [ -z "$from_file" ] && [ -z "$host_key_id" ] && [ -t 0 ]; then
+    printf 'GPG key source for "%s":\n' "$name" >&2
+    printf '  1) Import armored private key file (.asc/.gpg)\n' >&2
+    printf '  2) Copy existing key from host gpg keyring (by key ID / email)\n' >&2
+    printf '  3) Generate a brand-new GPG key inside the container\n' >&2
+    choice="$(prompt_val "Choose 1, 2, or 3" "3")"
+    case "$choice" in
+      1) from_file="$(prompt_val "Path to armored private key file")" ;;
+      2) host_key_id="$(prompt_val "Host GPG key ID or email")" ;;
+      3) ;;
+      *) die "invalid choice: $choice" ;;
+    esac
+  fi
+
+  case "$from_file" in
+    "~/"*) from_file="${HOME}/${from_file#~/}" ;;
+  esac
+
+  if [ -n "$from_file" ]; then
+    [ -f "$from_file" ] || die "GPG key file not found: $from_file"
+    podman exec -i "$cname" gpg --batch --import <"$from_file"
+  elif [ -n "$host_key_id" ]; then
+    command -v gpg >/dev/null 2>&1 || die "host gpg not found; export to a file and use --from <file.asc>"
+    gpg --armor --export-secret-keys "$host_key_id" | podman exec -i "$cname" gpg --batch --import
+  else
+    podman exec -it --detach-keys="" "$cname" sh -c 'export GPG_TTY="$(tty)"; gpg --full-generate-key'
+  fi
+
+  key_id="$(podman exec "$cname" gpg --list-secret-keys --keyid-format=long --with-colons 2>/dev/null \
+    | awk -F: '$1 == "sec" { print $5; exit }')"
+
+  [ -n "$key_id" ] || die "no GPG secret key found in container keyring after import/generation"
+  printf 'Active GPG secret key for "%s": %s\n' "$name" "$key_id"
+
+  if [ -z "$enable_sign" ] && [ -t 0 ]; then
+    if prompt_yes_no "Configure Git in '$name' to sign all commits with GPG key $key_id?" "y"; then
+      enable_sign="yes"
+    fi
+  fi
+  if [ "$enable_sign" = "yes" ]; then
+    podman exec "$cname" git config -f /home/dev/.config/git/profile/profile.gitconfig user.signingkey "$key_id"
+    podman exec "$cname" git config -f /home/dev/.config/git/profile/profile.gitconfig gpg.format openpgp
+    podman exec "$cname" git config -f /home/dev/.config/git/profile/profile.gitconfig commit.gpgsign true
+    printf 'Enabled GPG commit signing in profile.gitconfig.\n'
+  fi
+
+  if [ -z "$gitlab_upload" ] && [ -t 0 ] && [ -f "$pdir/glab-cli/config.yml" ]; then
+    if prompt_yes_no "Upload GPG public key $key_id to GitLab via glab?" "y"; then
+      gitlab_upload="yes"
+    fi
+  fi
+  if [ "$gitlab_upload" = "yes" ]; then
+    podman exec "$cname" sh -c "gpg --armor --export '${key_id}' | glab gpg-key add"
+    printf 'Uploaded GPG public key %s to GitLab.\n' "$key_id"
+  fi
+}
+
+setup_aws() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  aws_prof=""
+  use_static="no"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --profile) shift; aws_prof="${1:-}" ;;
+      --static)  use_static="yes" ;;
+      *) die "unknown option for setup aws: $1" ;;
+    esac
+    shift
+  done
+
+  if [ "$use_static" = "yes" ]; then
+    [ -n "$aws_prof" ] || aws_prof="$(prompt_val "AWS profile name" "${name}-dev")"
+    podman exec -it --detach-keys="" "$cname" aws configure --profile "$aws_prof"
+  else
+    printf 'Starting AWS SSO device-code setup (Ctrl+Shift+Click URL in Kitty)...\n'
+    podman exec -it --detach-keys="" "$cname" aws configure sso --use-device-code
+    if [ -z "$aws_prof" ] && [ -t 0 ]; then
+      aws_prof="$(prompt_val "Save a default AWS_PROFILE in profiles/$name/env? (leave blank to skip)" "")"
+    fi
+  fi
+
+  if [ -n "$aws_prof" ]; then
+    set_env_var "$pdir/env" "AWS_PROFILE" "$aws_prof"
+    printf 'Saved AWS_PROFILE=%s in %s/env (active immediately in new shells).\n' "$aws_prof" "$pdir"
+    podman exec -e "AWS_PROFILE=${aws_prof}" "$cname" aws sts get-caller-identity || true
+  fi
+}
+
+setup_jira() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  auth_type=""
+  jira_token=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --auth)  shift; auth_type="${1:-}" ;;
+      --token) shift; jira_token="${1:-}" ;;
+      *) die "unknown option for setup jira: $1" ;;
+    esac
+    shift
+  done
+
+  [ -n "$auth_type" ]  || auth_type="$(prompt_val "Jira auth type (basic = Jira Cloud API token, bearer = Data Center PAT)" "basic")"
+  [ -n "$jira_token" ] || jira_token="$(prompt_secret "Jira API Token / PAT")"
+  [ -n "$jira_token" ] || die "Jira token cannot be empty"
+
+  set_env_var "$pdir/env" "JIRA_API_TOKEN" "$jira_token"
+  set_env_var "$pdir/env" "JIRA_CONFIG_FILE" "/home/dev/.local/state/devbox/jira/config.yml"
+  if [ "$auth_type" = "bearer" ]; then
+    set_env_var "$pdir/env" "JIRA_AUTH_TYPE" "bearer"
+  fi
+
+  printf 'Saved Jira credentials in %s/env (mode 0600). Running `jira init`...\n' "$pdir"
+  if [ "$auth_type" = "bearer" ]; then
+    podman exec -it --detach-keys="" \
+      -e "JIRA_API_TOKEN=${jira_token}" \
+      -e "JIRA_AUTH_TYPE=bearer" \
+      -e "JIRA_CONFIG_FILE=/home/dev/.local/state/devbox/jira/config.yml" \
+      "$cname" jira init
+  else
+    podman exec -it --detach-keys="" \
+      -e "JIRA_API_TOKEN=${jira_token}" \
+      -e "JIRA_CONFIG_FILE=/home/dev/.local/state/devbox/jira/config.yml" \
+      "$cname" jira init
+  fi
+}
+
+cmd_setup() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  shift
+  target="${1:-}"
+  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|jira|all> [options]"
+  shift
+
+  case "$target" in
+    git)    setup_git "$name" "$@" ;;
+    ssh)    setup_ssh "$name" "$@" ;;
+    gitlab) setup_gitlab "$name" "$@" ;;
+    gpg)    setup_gpg "$name" "$@" ;;
+    aws)    setup_aws "$name" "$@" ;;
+    jira)   setup_jira "$name" "$@" ;;
+    all)
+      ensure_running "$name"
+      prompt_yes_no "1/6 Configure Git identity (name & email)?" "y" && setup_git "$name"
+      prompt_yes_no "2/6 Configure SSH key & container ssh-agent?" "y" && setup_ssh "$name"
+      prompt_yes_no "3/6 Configure GitLab CLI (PAT + upload SSH key)?" "y" && setup_gitlab "$name"
+      prompt_yes_no "4/6 Configure GPG key (commit signing + optional GitLab upload)?" "n" && setup_gpg "$name"
+      prompt_yes_no "5/6 Configure AWS SSO / profile?" "y" && setup_aws "$name"
+      prompt_yes_no "6/6 Configure Jira CLI?" "n" && setup_jira "$name"
+      printf '\nSetup complete! Run `devbox doctor %s` to verify.\n' "$name"
+      ;;
+    *)
+      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, jira, all)"
+      ;;
+  esac
+}
+
 cmd_ca_trust_vm() {
   need_podman
   name="${1:-}"
@@ -487,6 +948,7 @@ cmd_backup() {
 
   cp -R "$pdir" "$tmpdir/profile"
   rm -f "$tmpdir/profile/state/ssh-agent.sock" "$tmpdir/profile/state/ssh-agent.env"
+  find "$tmpdir/profile/gnupg" -type s -delete 2>/dev/null || true
   if podman volume exists "devbox-${name}-src" 2>/dev/null; then
     printf 'Exporting named volume devbox-%s-src...\n' "$name"
     podman volume export "devbox-${name}-src" -o "$tmpdir/src-volume.tar"
@@ -513,7 +975,8 @@ cmd_restore() {
   [ -d "$tmpdir/profile" ] || die "invalid backup archive (missing profile/ directory)"
   mkdir -p "$PROFILES_ROOT"
   cp -R "$tmpdir/profile" "$pdir"
-  chmod 0700 "$pdir/ssh" 2>/dev/null || true
+  chmod 0700 "$pdir/ssh" "$pdir/gnupg" 2>/dev/null || true
+  [ -f "$pdir/env" ] && chmod 0600 "$pdir/env" 2>/dev/null || true
 
   if [ -f "$tmpdir/src-volume.tar" ]; then
     printf 'Restoring named volume devbox-%s-src...\n' "$name"
@@ -530,9 +993,7 @@ cmd_doctor() {
   name="${1:-}"
   validate_profile "$name"
   shift
-  if ! is_running "$name"; then
-    cmd_up "$name"
-  fi
+  ensure_running "$name"
   cname="$(container_name "$name")"
   if [ -t 0 ] && [ -t 1 ]; then
     exec podman exec -it --detach-keys="" \
@@ -573,6 +1034,7 @@ case "$cmd" in
   stop)        cmd_stop "$@" ;;
   rm)          cmd_rm "$@" ;;
   upgrade)     cmd_upgrade "$@" ;;
+  setup)       cmd_setup "$@" ;;
   ca-trust-vm) cmd_ca_trust_vm "$@" ;;
   backup)      cmd_backup "$@" ;;
   restore)     cmd_restore "$@" ;;

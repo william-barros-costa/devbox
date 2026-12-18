@@ -158,14 +158,27 @@ else
 fi
 
 echo
-echo "7. Profile Mounts, Git Identity & Client Auth"
-for dir in "${HOME}/.aws" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/src" "${HOME}/.local/state/devbox"; do
+echo "7. Profile Mounts, SSH/GPG Agents, Git Identity & Client Auth"
+for dir in "${HOME}/.aws" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/src" "${HOME}/.local/state/devbox"; do
   if [ -d "$dir" ] && [ -w "$dir" ]; then
     ok "writable: $dir"
   else
     fail "missing or not writable: $dir"
   fi
 done
+SSH_SOCK="/tmp/devbox-ssh-agent.sock"
+if [ -S "${SSH_SOCK}" ]; then
+  key_count="$(SSH_AUTH_SOCK="${SSH_SOCK}" ssh-add -l 2>/dev/null | grep -cv 'no identities' || true)"
+  ok "ssh-agent running (${key_count} key(s) loaded)"
+else
+  warn "ssh-agent socket not running at ${SSH_SOCK}"
+fi
+gpg_count="$(gpg --list-secret-keys --with-colons 2>/dev/null | grep -c '^sec:' || true)"
+if [ "${gpg_count:-0}" -gt 0 ]; then
+  ok "GPG keyring has ${gpg_count} secret key(s)"
+else
+  warn "No GPG secret keys configured yet (run: devbox setup ${DEVBOX_PROFILE:-<client>} gpg)"
+fi
 git_email="$(git config --get user.email 2>/dev/null || true)"
 if [ -n "$git_email" ]; then
   ok "git user.email = ${git_email}"

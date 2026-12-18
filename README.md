@@ -51,19 +51,18 @@ Edit the generated files as needed:
 - `~/.local/share/devbox/profiles/acme/ca/*.crt` — drop corporate MITM root CA certs here (Zscaler/Netskope/Palo Alto)
   - **macOS extra step:** run `devbox ca-trust-vm acme` so `podman pull` inside the Podman Machine VM also trusts the corporate CA.
 
-### 3. Start, attach, and authenticate
+### 3. Start, configure accounts, and attach
 ```sh
 devbox up acme
+devbox setup acme all          # guided wizard: git, ssh, gitlab (PAT + auto SSH upload), gpg, aws, jira
+# Or run individually:
+#   devbox setup acme git
+#   devbox setup acme ssh
+#   devbox setup acme gitlab
+#   devbox setup acme gpg
+#   devbox setup acme aws
+#   devbox setup acme jira
 devbox attach acme
-```
-Inside the container:
-```sh
-aws configure sso --use-device-code
-aws sso login --use-device-code
-aws eks update-kubeconfig --name <cluster> --region <region> --alias acme-dev --profile <profile>
-ssh-keygen -t ed25519 -f ~/.ssh/id_acme
-glab auth login --hostname gitlab.acme.internal   # prefer PAT
-vault login -method=oidc
 ```
 
 ### 4. Verify everything with `devbox doctor`
@@ -84,6 +83,7 @@ Checks terminal rendering, all CLI/TUI tools, 9 Neovim LSPs, `ezlo check`, `podm
 | `devbox attach <client>` | Attach to `tmux` inside `devbox-<client>` |
 | `devbox exec <client> -- <cmd...>` | Run a command outside `tmux` (e.g., `devbox exec acme -- cha https://...`) |
 | `devbox upgrade <client> [--image <ref>]` | Pull latest image and recreate container cleanly (use a dated tag to roll back) |
+| `devbox setup <client> <all\|git\|ssh\|gitlab\|gpg\|aws\|jira>` | Configure client Git identity, SSH keys (+ ssh-agent), GitLab PAT + SSH/GPG upload, GPG signing, AWS SSO, and Jira |
 | `devbox doctor <client> [--tls <url>] [--visual]` | Run automated environment, TLS, Podman, and auth checks |
 | `devbox backup <client> [file.tar.gz]` | Archive profile configs (plus macOS named `src` volume) |
 | `devbox restore <client> <file.tar.gz>` | Restore a client backup on a new laptop |

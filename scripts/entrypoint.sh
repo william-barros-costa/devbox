@@ -24,15 +24,37 @@ if [ -d /etc/devbox/ca ]; then
   done
 fi
 
-# 2. Ensure SSH dir permissions & start a persistent per-container ssh-agent
+# 2. Ensure SSH & GPG permissions, start persistent ssh-agent, autoload passphrase-less keys, configure pinentry
 if [ -d "${HOME}/.ssh" ]; then
   chmod 0700 "${HOME}/.ssh" 2>/dev/null || true
+  [ -f "${HOME}/.ssh/config" ] && chmod 0600 "${HOME}/.ssh/config" 2>/dev/null || true
 fi
-SSH_AGENT_ENV="${STATE_DIR}/ssh-agent.env"
-SSH_AGENT_SOCK="${STATE_DIR}/ssh-agent.sock"
-if [ ! -S "${SSH_AGENT_SOCK}" ]; then
+SSH_AGENT_SOCK="/tmp/devbox-ssh-agent.sock"
+rc=0
+SSH_AUTH_SOCK="${SSH_AGENT_SOCK}" ssh-add -l >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 2 ]; then
   rm -f "${SSH_AGENT_SOCK}"
-  ssh-agent -a "${SSH_AGENT_SOCK}" >"${SSH_AGENT_ENV}" 2>/dev/null || true
+  ssh-agent -a "${SSH_AGENT_SOCK}" >/dev/null 2>&1 || true
+fi
+if [ -S "${SSH_AGENT_SOCK}" ] && [ -d "${HOME}/.ssh" ]; then
+  for key in "${HOME}/.ssh"/id_*; do
+    [ -f "$key" ] || continue
+    case "$key" in *.pub|*.bak|*.old) continue ;; esac
+    chmod 0600 "$key" 2>/dev/null || true
+    SSH_AUTH_SOCK="${SSH_AGENT_SOCK}" SSH_ASKPASS_REQUIRE=never ssh-add "$key" </dev/null >/dev/null 2>&1 || true
+  done
+fi
+
+if [ -d "${HOME}/.gnupg" ]; then
+  chmod 0700 "${HOME}/.gnupg" 2>/dev/null || true
+  if [ ! -f "${HOME}/.gnupg/gpg-agent.conf" ]; then
+    cat >"${HOME}/.gnupg/gpg-agent.conf" <<'EOF'
+pinentry-program /usr/bin/pinentry-curses
+default-cache-ttl 28800
+max-cache-ttl 86400
+EOF
+    chmod 0600 "${HOME}/.gnupg/gpg-agent.conf" 2>/dev/null || true
+  fi
 fi
 
 # 3. Link per-client tool state into profile state WITHOUT touching ~/.local/share/nvim

@@ -141,6 +141,7 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          "/home/${USERNAME}/.aws" \
          "/home/${USERNAME}/.kube" \
          "/home/${USERNAME}/.ssh" \
+         "/home/${USERNAME}/.gnupg" \
          "/home/${USERNAME}/.config/tmux" \
          "/home/${USERNAME}/.config/zsh" \
          "/home/${USERNAME}/.config/ezlo/specs" \
@@ -158,7 +159,7 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          /etc/devbox/ca \
          /etc/devbox/profile-recipes \
          /usr/local/lib/devbox \
-    && chmod 0700 "/home/${USERNAME}/.ssh" \
+    && chmod 0700 "/home/${USERNAME}/.ssh" "/home/${USERNAME}/.gnupg" \
     && chown -R "${USER_UID}:${USER_GID}" "/home/${USERNAME}"
 
 # 9. Copy helper scripts and dotfiles
@@ -186,6 +187,7 @@ ENV MISE_CACHE_DIR=/home/dev/.cache/mise \
     EZLO_DATA_DIR=/home/dev/.local/state/devbox/ezlo \
     EZLO_CACHE_DIR=/home/dev/.cache/ezlo \
     EZLO_SOCKET=/tmp/ezlo-1000.sock \
+    SSH_AUTH_SOCK=/tmp/devbox-ssh-agent.sock \
     TENV_ROOT=/home/dev/.cache/tenv \
     TENV_AUTO_INSTALL=true \
     SSL_CERT_FILE=/home/dev/.local/state/devbox/ca-bundle.pem \
