@@ -129,6 +129,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | `gd` / `gr` / `K` | LSP go to definition / references / hover docs |
 | `<Space>ca` / `<Space>rn` / `<Space>f` | LSP code action / rename / format buffer |
 | `<Space>dd` / `<Space>dn` / `<Space>dp` | Show / next / previous diagnostic |
+| `<Space>ys` / `<Space>yf` | Pick YAML schema (GitLab/K8s/Compose/Ansible) / switch YAML filetype (`yaml`/`helm`/`ansible`) |
 | `<Space>hn` / `hp` / `hs` / `hr` / `hb` | Git next/prev hunk, stage, reset, blame (`gitsigns`) |
 | `<Space>w` / `<Space>q` | Save / quit |
 | `Ctrl-h / j / k / l` | Move between Neovim splits |

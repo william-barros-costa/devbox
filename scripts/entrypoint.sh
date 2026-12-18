@@ -9,6 +9,8 @@ mkdir -p \
   "${STATE_DIR}/ezlo" \
   "${STATE_DIR}/zsh" \
   "${STATE_DIR}/nvim" \
+  "${STATE_DIR}/jira" \
+  "${STATE_DIR}/granted" \
   "${HOME}/.config/git/profile"
 
 # 1. Assemble custom CA bundle (system roots + any corporate *.crt in /etc/devbox/ca)
@@ -33,11 +35,19 @@ if [ ! -S "${SSH_AGENT_SOCK}" ]; then
   ssh-agent -a "${SSH_AGENT_SOCK}" >"${SSH_AGENT_ENV}" 2>/dev/null || true
 fi
 
-# 3. Link Neovim state dir (shada/undo) into profile state WITHOUT touching ~/.local/share/nvim
-mkdir -p "${HOME}/.local/state"
+# 3. Link per-client tool state into profile state WITHOUT touching ~/.local/share/nvim
+mkdir -p "${HOME}/.local/state" "${HOME}/.config"
 if [ ! -L "${HOME}/.local/state/nvim" ]; then
   rm -rf "${HOME}/.local/state/nvim"
   ln -s "${STATE_DIR}/nvim" "${HOME}/.local/state/nvim"
+fi
+if [ ! -L "${HOME}/.config/.jira" ]; then
+  rm -rf "${HOME}/.config/.jira"
+  ln -s "${STATE_DIR}/jira" "${HOME}/.config/.jira"
+fi
+if [ ! -L "${HOME}/.config/granted" ]; then
+  rm -rf "${HOME}/.config/granted"
+  ln -s "${STATE_DIR}/granted" "${HOME}/.config/granted"
 fi
 
 # 4. Sync per-profile ezlo recipes with safe permissions (ezlo skips group/world-writable specs)

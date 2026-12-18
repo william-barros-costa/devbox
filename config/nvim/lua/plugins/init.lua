@@ -18,7 +18,6 @@ return {
   },
 
   { "neovim/nvim-lspconfig" },
-  { "towolf/vim-helm", ft = "helm" },
 
   {
     "hrsh7th/nvim-cmp",

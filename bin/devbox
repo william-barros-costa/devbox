@@ -17,7 +17,8 @@ Profile & Lifecycle Commands:
   profile new <client>              Create isolated profile folder for a client/job
   profile rm <client> --yes         Remove container and delete profile folder
   list                              List all profiles and container status
-  up <client> [--image <ref>]       Start (or create) the long-lived container for <client>
+  up <client> [--image <ref>] [-v <src:dst[:ro]>]
+                                    Start (or create) the long-lived container for <client>
   attach <client>                   Attach to tmux inside devbox-<client> (auto-starts if needed)
   exec <client> -- <cmd...>         Run a command inside devbox-<client> outside tmux
   stop <client>                     Stop devbox-<client> (keeps all profile data & volumes)
@@ -122,7 +123,8 @@ cmd_profile_new() {
 NO_PROXY=localhost,127.0.0.1,169.254.169.254,.svc,.cluster.local
 no_proxy=localhost,127.0.0.1,169.254.169.254,.svc,.cluster.local
 
-# Optional networking & doctor overrides (comma-separated, parsed by devbox launcher):
+# Optional networking, mounts & doctor overrides (comma-separated, parsed by devbox launcher):
+# DEVBOX_MOUNTS=~/Documents/${name}:/home/dev/notes
 # DEVBOX_DNS=10.0.0.2,10.0.0.3
 # DEVBOX_DNS_SEARCH=corp.internal,svc.cluster.local
 # DEVBOX_EXTRA_PORTS=9000,8443
@@ -202,12 +204,18 @@ cmd_up() {
   shift
 
   image="$DEFAULT_IMAGE"
+  cli_mounts=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --image)
         shift
         [ "$#" -gt 0 ] || die "--image requires an argument"
         image="$1"
+        ;;
+      -v|--volume)
+        shift
+        [ "$#" -gt 0 ] || die "-v/--volume requires a <host:container[:ro]> argument"
+        cli_mounts="${cli_mounts:+${cli_mounts},}$1"
         ;;
       *)
         die "unknown option for up: $1"
@@ -246,6 +254,8 @@ cmd_up() {
   extra_dns="$(read_env_var "$pdir/env" "DEVBOX_DNS")"
   extra_dns_search="$(read_env_var "$pdir/env" "DEVBOX_DNS_SEARCH")"
   extra_ports="$(read_env_var "$pdir/env" "DEVBOX_EXTRA_PORTS")"
+  env_mounts="$(read_env_var "$pdir/env" "DEVBOX_MOUNTS")"
+  all_mounts="${env_mounts}${env_mounts:+${cli_mounts:+,}}${cli_mounts}"
 
   set -- \
     --name "$cname" \
@@ -295,6 +305,20 @@ cmd_up() {
       done
       IFS="$old_ifs"
     fi
+  fi
+
+  # Optional extra bind mounts (from DEVBOX_MOUNTS in profiles/<client>/env or -v flags)
+  if [ -n "$all_mounts" ]; then
+    old_ifs="$IFS"
+    IFS=','
+    for m in $all_mounts; do
+      [ -n "$m" ] || continue
+      case "$m" in
+        "~/"*) m="${HOME}/${m#~/}" ;;
+      esac
+      set -- "$@" -v "$m"
+    done
+    IFS="$old_ifs"
   fi
 
   # Optional per-client split-DNS overrides (useful on corporate VPNs)

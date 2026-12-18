@@ -49,7 +49,14 @@ vim.g.clipboard = {
 }
 opt.clipboard = "unnamedplus"
 
--- DevOps filetype associations
+-- DevOps filetype associations (only mark templates/*.yml as helm inside a real Helm chart)
+local function helm_or_yaml(path)
+  if vim.fs.find("Chart.yaml", { path = vim.fs.dirname(path), upward = true })[1] then
+    return "helm"
+  end
+  return "yaml"
+end
+
 vim.filetype.add({
   filename = {
     ["Containerfile"] = "dockerfile",
@@ -60,8 +67,14 @@ vim.filetype.add({
     [".*%.tf"] = "terraform",
     [".*%.tfvars"] = "terraform-vars",
     [".*%.hcl"] = "hcl",
-    [".*/templates/.*%.ya?ml"] = "helm",
-    [".*/templates/.*%.tpl"] = "helm",
+    [".*/templates/.*%.ya?ml"] = helm_or_yaml,
+    [".*/templates/.*%.tpl"] = helm_or_yaml,
+    [".*/templates/.*%.txt"] = function(path)
+      if vim.fs.find("Chart.yaml", { path = vim.fs.dirname(path), upward = true })[1] then
+        return "helm"
+      end
+      return "text"
+    end,
   },
 })
 

@@ -7,6 +7,41 @@ vim.lsp.config("*", {
   capabilities = capabilities,
 })
 
+local yaml_schemas = {
+  {
+    name = "GitLab CI/CD",
+    uri = "https://gitlab.com/gitlab-org/gitlab/-/raw/master/app/assets/javascripts/editor/schema/ci.json",
+  },
+  {
+    name = "Kubernetes",
+    uri = "kubernetes",
+  },
+  {
+    name = "Docker / Podman Compose",
+    uri = "https://raw.githubusercontent.com/compose-spec/compose-spec/master/schema/compose-spec.json",
+  },
+  {
+    name = "GitHub Actions Workflow",
+    uri = "https://json.schemastore.org/github-workflow.json",
+  },
+  {
+    name = "Ansible Playbook",
+    uri = "https://json.schemastore.org/ansible-playbook.json",
+  },
+  {
+    name = "Kustomization",
+    uri = "https://json.schemastore.org/kustomization.json",
+  },
+  {
+    name = "Helm Chart.yaml",
+    uri = "https://json.schemastore.org/chart.json",
+  },
+  {
+    name = "None (plain YAML)",
+    uri = nil,
+  },
+}
+
 vim.lsp.config("yamlls", {
   settings = {
     yaml = {
@@ -15,16 +50,105 @@ vim.lsp.config("yamlls", {
       hover = true,
       schemaStore = { enable = true },
       schemas = {
-        kubernetes = { "k8s/**/*.yaml", "manifests/**/*.yaml", "*.k8s.yaml" },
+        kubernetes = { "k8s/**/*.yaml", "k8s/**/*.yml", "manifests/**/*.yaml", "*.k8s.yaml" },
         ["https://gitlab.com/gitlab-org/gitlab/-/raw/master/app/assets/javascripts/editor/schema/ci.json"] = {
           ".gitlab-ci.yml",
           ".gitlab-ci.yaml",
           ".gitlab/**/*.yml",
+          ".gitlab/**/*.yaml",
+          "ci/**/*.yml",
+          "ci/**/*.yaml",
+          "*gitlab-ci*.yml",
+          "*gitlab-ci*.yaml",
         },
       },
     },
   },
 })
+
+local function apply_yaml_schema(bufnr, schema_uri, label)
+  local path = vim.api.nvim_buf_get_name(bufnr)
+  if path == "" then
+    vim.notify("Save the buffer first before assigning a YAML schema", vim.log.levels.WARN)
+    return
+  end
+
+  if vim.bo[bufnr].filetype ~= "yaml" then
+    vim.bo[bufnr].filetype = "yaml"
+  end
+
+  local clients = vim.lsp.get_clients({ bufnr = bufnr, name = "yamlls" })
+  if #clients == 0 then
+    vim.notify("yamlls not attached yet; wait a second and retry", vim.log.levels.WARN)
+    return
+  end
+
+  local file_glob = "**/" .. vim.fs.basename(path)
+  local rel_path = vim.fn.fnamemodify(path, ":.")
+  local target_patterns = { path, rel_path }
+
+  for _, client in ipairs(clients) do
+    local settings = client.config.settings or {}
+    settings.yaml = settings.yaml or {}
+    settings.yaml.schemas = settings.yaml.schemas or {}
+
+    -- Remove previous per-file assignment for this buffer from all schemas
+    for uri, patterns in pairs(settings.yaml.schemas) do
+      if type(patterns) == "table" then
+        local filtered = {}
+        for _, p in ipairs(patterns) do
+          if p ~= path and p ~= rel_path and p ~= file_glob then
+            table.insert(filtered, p)
+          end
+        end
+        settings.yaml.schemas[uri] = filtered
+      elseif patterns == path or patterns == rel_path then
+        settings.yaml.schemas[uri] = nil
+      end
+    end
+
+    if schema_uri then
+      local existing = settings.yaml.schemas[schema_uri]
+      if type(existing) ~= "table" then
+        existing = existing and { existing } or {}
+      end
+      for _, p in ipairs(target_patterns) do
+        table.insert(existing, p)
+      end
+      settings.yaml.schemas[schema_uri] = existing
+    end
+
+    client.config.settings = settings
+    client:notify("workspace/didChangeConfiguration", { settings = settings })
+  end
+
+  vim.notify("YAML schema -> " .. label, vim.log.levels.INFO)
+end
+
+-- <Space>ys: interactively pick/toggle YAML schema for the current file
+vim.keymap.set("n", "<leader>ys", function()
+  local bufnr = vim.api.nvim_get_current_buf()
+  vim.ui.select(yaml_schemas, {
+    prompt = "Select YAML schema for this file:",
+    format_item = function(item) return item.name end,
+  }, function(choice)
+    if choice then
+      apply_yaml_schema(bufnr, choice.uri, choice.name)
+    end
+  end)
+end, { desc = "Select YAML schema (GitLab/K8s/Compose/Ansible)" })
+
+-- <Space>yf: toggle DevOps YAML filetype (yaml / helm / yaml.ansible)
+vim.keymap.set("n", "<leader>yf", function()
+  vim.ui.select({ "yaml", "helm", "yaml.ansible" }, {
+    prompt = "Select YAML filetype:",
+  }, function(choice)
+    if choice then
+      vim.bo.filetype = choice
+      vim.notify("Filetype -> " .. choice, vim.log.levels.INFO)
+    end
+  end)
+end, { desc = "Switch YAML filetype (yaml / helm / ansible)" })
 
 vim.lsp.config("lua_ls", {
   settings = {
