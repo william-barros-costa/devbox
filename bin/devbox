@@ -178,6 +178,29 @@ prompt_yes_no() {
   esac
 }
 
+# Normalize a user-supplied host path: trim whitespace, strip quotes, expand ~/ and $HOME/
+expand_path() {
+  p="$1"
+  # Trim leading/trailing whitespace
+  p="$(printf '%s' "$p" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  # Strip matching surrounding single or double quotes (e.g. Finder drag-and-drop)
+  case "$p" in
+    \"*\") p="${p#\"}"; p="${p%\"}" ;;
+    \'*\') p="${p#\'}"; p="${p%\'}" ;;
+  esac
+  # Unescape backslash-spaces (e.g. macOS drag-and-drop)
+  p="$(printf '%s' "$p" | sed 's/\\ / /g')"
+  case "$p" in
+    "~")          p="${HOME}" ;;
+    "~/"*)        p="${HOME}/${p#"~/"}" ;;
+    '$HOME')      p="${HOME}" ;;
+    '$HOME/'*)    p="${HOME}/${p#'$HOME/'}" ;;
+    '${HOME}')    p="${HOME}" ;;
+    '${HOME}/'*)  p="${HOME}/${p#'${HOME}/'}" ;;
+  esac
+  printf '%s' "$p"
+}
+
 ensure_ssh_config_host() {
   pdir="$1"
   host="$2"
@@ -432,10 +455,10 @@ cmd_up() {
     IFS=','
     for m in $all_mounts; do
       [ -n "$m" ] || continue
-      case "$m" in
-        "~/"*) m="${HOME}/${m#~/}" ;;
-      esac
-      set -- "$@" -v "$m"
+      m_host="${m%%:*}"
+      m_rest="${m#*:}"
+      m_host="$(expand_path "$m_host")"
+      set -- "$@" -v "${m_host}:${m_rest}"
     done
     IFS="$old_ifs"
   fi
@@ -625,12 +648,25 @@ setup_ssh() {
     fi
   fi
 
-  case "$from_key" in
-    "~/"*) from_key="${HOME}/${from_key#~/}" ;;
-  esac
-
   if [ -n "$from_key" ]; then
-    [ -f "$from_key" ] || die "SSH key not found: $from_key"
+    from_key="$(expand_path "$from_key")"
+    case "$from_key" in
+      *.pub)
+        priv_candidate="${from_key%.pub}"
+        if [ -f "$priv_candidate" ]; then
+          printf 'Note: using private key %s (you pointed at .pub)\n' "$priv_candidate" >&2
+          from_key="$priv_candidate"
+        fi
+        ;;
+    esac
+    if [ ! -f "$from_key" ]; then
+      printf 'devbox: SSH key not found at: %s (cwd: %s)\n' "$from_key" "$(pwd)" >&2
+      if [ -d "$HOME/.ssh" ]; then
+        printf 'devbox: files in %s/.ssh:\n' "$HOME" >&2
+        ls -1 "$HOME/.ssh" >&2 || true
+      fi
+      exit 1
+    fi
     cp "$from_key" "$pdir/ssh/$key_name"
     chmod 0600 "$pdir/ssh/$key_name"
     if [ -f "${from_key}.pub" ]; then
@@ -757,11 +793,8 @@ setup_gpg() {
     esac
   fi
 
-  case "$from_file" in
-    "~/"*) from_file="${HOME}/${from_file#~/}" ;;
-  esac
-
   if [ -n "$from_file" ]; then
+    from_file="$(expand_path "$from_file")"
     [ -f "$from_file" ] || die "GPG key file not found: $from_file"
     podman exec -i "$cname" gpg --batch --import <"$from_file"
   elif [ -n "$host_key_id" ]; then
