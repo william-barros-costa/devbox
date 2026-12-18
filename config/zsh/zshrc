@@ -117,7 +117,11 @@ if command -v assume >/dev/null 2>&1; then
   alias assume="source assume"
 fi
 
-# 5. Concise DevOps aliases & Yazi cd-on-exit wrapper
+# 5. Personal aliases & helpers (from dotfiles) + Yazi cd-on-exit wrapper
+mkcd() {
+  mkdir -p "$1" && cd "$1"
+}
+
 y() {
   local tmp="$(mktemp -t "yazi-cwd.XXXXXX")" cwd
   yazi "$@" --cwd-file="$tmp"
@@ -127,11 +131,31 @@ y() {
   rm -f -- "$tmp"
 }
 
+# Editor & navigation muscle memory
+alias n="nvim"
+alias nv="nvim"
+alias nvi="nvim"
+alias vim="nvim"
+alias vi="nvim"
+alias ..="cd .."
+alias cd..="cd .."
+alias ...="cd ../.."
+alias ....="cd ../../.."
+alias r='cd "$OLDPWD"'
+alias c="clear"
+
+# Git, Kubernetes, Podman & listing
+alias ga="git add"
+alias gc="git commit -m"
+alias lg="lazygit"
 alias k="kubectl"
 alias kc="kubie ctx"
 alias kn="kubie ns"
-alias lg="lazygit"
+alias d="podman"
+alias dc="podman compose"
 alias pt="podman-tui"
 alias ll="eza -la --git --icons=auto"
+alias la="eza -a --icons=auto"
+alias l="eza --icons=auto"
 alias ls="eza --icons=auto"
 alias cat="bat --paging=never"

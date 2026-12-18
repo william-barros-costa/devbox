@@ -1,25 +1,77 @@
--- Core ergonomic keymaps (LSP keymaps are attached in config/lsp.lua)
+-- Core ergonomic keymaps (Portuguese-keyboard friendly: zero AltGr [ ] { } or dead keys)
 
 local map = vim.keymap.set
 
-map("n", "<Esc>", "<cmd>nohlsearch<CR>", { desc = "Clear search highlight" })
+-- Save, quit, macros
 map("n", "<leader>w", "<cmd>w<CR>", { desc = "Save buffer" })
-map("n", "<leader>q", "<cmd>q<CR>", { desc = "Quit window" })
+map("n", "<leader>qq", "<cmd>q<CR>", { desc = "Quit window" })
+map("n", "<leader>qj", "@q", { desc = "Replay @q macro" })
 
--- Window navigation
-map("n", "<C-h>", "<C-w>h", { desc = "Move to left split" })
-map("n", "<C-j>", "<C-w>j", { desc = "Move to lower split" })
-map("n", "<C-k>", "<C-w>k", { desc = "Move to upper split" })
-map("n", "<C-l>", "<C-w>l", { desc = "Move to right split" })
+-- Centered half-page scrolling, visual block, buffer cycling
+map("n", "<C-d>", "<C-d>zz", { desc = "Half-page down (centered)" })
+map("n", "<C-u>", "<C-u>zz", { desc = "Half-page up (centered)" })
+map("n", "<C-b>", "<C-v>", { desc = "Visual block mode" })
+map("n", "H", "<cmd>bprevious<CR>", { desc = "Previous buffer" })
+map("n", "L", "<cmd>bnext<CR>", { desc = "Next buffer" })
 
--- Diagnostics (Portuguese-keyboard friendly: no [ / ] AltGr chords)
+-- Resize splits with Ctrl+Arrows
+map("n", "<C-Up>", "<cmd>resize -2<CR>", { desc = "Decrease split height" })
+map("n", "<C-Down>", "<cmd>resize +2<CR>", { desc = "Increase split height" })
+map("n", "<C-Left>", "<cmd>vertical resize -2<CR>", { desc = "Decrease split width" })
+map("n", "<C-Right>", "<cmd>vertical resize +2<CR>", { desc = "Increase split width" })
+
+-- Smart Ctrl-h/j/k/l navigation: Neovim split -> tmux pane -> auto-create split at edge
+local function navigate(direction)
+  local has_nvim_win = vim.fn.winnr(direction) ~= vim.fn.winnr()
+  if has_nvim_win then
+    vim.cmd("wincmd " .. direction)
+    return
+  end
+
+  if vim.env.TMUX then
+    local tmux_edge = ({ h = "left", j = "bottom", k = "top", l = "right" })[direction]
+    local at_edge = vim.fn.system('tmux display-message -p "#{pane_at_' .. tmux_edge .. '}"')
+    if not string.find(at_edge, "1") then
+      local nav_dir = ({ h = "Left", j = "Down", k = "Up", l = "Right" })[direction]
+      vim.cmd("TmuxNavigate" .. nav_dir)
+      return
+    end
+  end
+
+  local split_cmd = ({ h = "vsplit", j = "split", k = "split", l = "vsplit" })[direction]
+  vim.cmd(split_cmd)
+  vim.cmd("wincmd " .. direction)
+end
+
+map("n", "<C-h>", function() navigate("h") end, { desc = "Navigate/split left" })
+map("n", "<C-j>", function() navigate("j") end, { desc = "Navigate/split down" })
+map("n", "<C-k>", function() navigate("k") end, { desc = "Navigate/split up" })
+map("n", "<C-l>", function() navigate("l") end, { desc = "Navigate/split right" })
+
+-- Diagnostics (Portuguese-keyboard friendly)
 map("n", "<leader>dp", function() vim.diagnostic.jump({ count = -1 }) end, { desc = "Previous diagnostic" })
 map("n", "<leader>dn", function() vim.diagnostic.jump({ count = 1 }) end, { desc = "Next diagnostic" })
 map("n", "<leader>dd", vim.diagnostic.open_float, { desc = "Show line diagnostics" })
 
--- Stay in visual mode when indenting
+-- Visual mode ergonomics: keep indent selection, move lines, paste without overwriting register
 map("v", "<", "<gv")
 map("v", ">", ">gv")
+map("v", "<A-j>", ":m '>+1<CR>gv=gv", { desc = "Move selection down" })
+map("v", "<A-k>", ":m '<-2<CR>gv=gv", { desc = "Move selection up" })
+map("v", "p", '"_dP', { desc = "Paste without overwriting yank register" })
+
+-- Custom visual surround (<Space>sw: zero conflict with multicursor <Space>su/sj/sn/sp/sa)
+local function surround_selection()
+  local key = vim.fn.input("Surround with: ")
+  if key == "" then
+    return
+  end
+  local tag = key:match("<%s*(%a+)")
+  local closing = ({ ["["] = "]", ["{"] = "}", ["("] = ")" })[key] or (tag and ("</" .. tag .. ">")) or key
+  local cmd = "di" .. key .. "<Esc>pa" .. closing .. "<Esc>"
+  vim.fn.feedkeys(vim.api.nvim_replace_termcodes(cmd, true, true, true))
+end
+map("v", "<leader>sw", surround_selection, { desc = "Surround visual selection" })
 
 -- Floating lazygit popup (Telescope-style rounded window; real PTY for GPG/SSH prompts)
 local function open_floating_lazygit()
@@ -49,7 +101,6 @@ local function open_floating_lazygit()
       if vim.api.nvim_buf_is_valid(buf) then
         vim.api.nvim_buf_delete(buf, { force = true })
       end
-      -- Reload any buffers modified by pull/checkout/stash/rebase
       vim.cmd("checktime")
     end,
   })

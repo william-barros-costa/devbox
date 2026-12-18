@@ -99,9 +99,10 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 ### Kitty & `tmux` (Prefix: `Ctrl-B`)
 | Key | Action |
 |---|---|
+| `Ctrl-h / j / k / l` | Seamless navigation across Neovim splits & `tmux` panes (auto-splits at edge inside Neovim) |
 | `Ctrl-B v` / `Ctrl-B s` | Split pane side-by-side / top-bottom (keeps current directory) |
-| `Ctrl-B h / j / k / l` | Move between panes |
-| `Ctrl-B H / J / K / L` | Resize panes |
+| `Ctrl-B h / j / k / l` | Resize `tmux` pane by 5 |
+| `Ctrl-B m` | Zoom / unzoom active `tmux` pane |
 | `Ctrl-B c` / `n` / `p` | New / next / previous window |
 | `Ctrl-B Esc` | Enter `vi` copy mode (`v` select, `y` yank to Kitty clipboard) |
 | `Ctrl-B d` | Detach (session keeps running) |
@@ -123,20 +124,24 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 ### Neovim (Leader: `<Space>`)
 | Key | Action |
 |---|---|
-| `<Space>` (pause) | `which-key` popup showing all bindings |
-| `<Space>ff` / `<Space>fg` / `<Space>fb` | Telescope find files / live grep (`rg`) / switch buffers |
-| `-` or `<Space>e` | `oil.nvim` directory editor |
-| `gd` / `gr` / `K` | LSP go to definition / references / hover docs |
-| `<Space>ca` / `<Space>rn` / `<Space>f` | LSP code action / rename / format buffer |
-| `<Space>dd` / `<Space>dn` / `<Space>dp` | Show / next / previous diagnostic |
+| `<Space>` (pause) | `which-key` popup showing all named groups |
+| `Ctrl-p` / `<Space>ff` / `fg` / `fb` / `fr` / `fs` | Telescope git files / all files / live grep / buffers / recent / LSP symbols |
+| `-` or `<Space>e` | `oil.nvim` folder editor (`<CR>` open, `q` close, `<C-v>`/`<C-s>` split, `:w` apply renames/creates) |
+| `H` / `L` | Previous / next buffer |
+| `Ctrl-h / j / k / l` | Navigate Neovim splits ↔ `tmux` panes (auto-splits at edge) |
+| `Ctrl-Arrows` | Resize Neovim splits |
+| `<Space>cd` (`gd`) / `gr` / `<Space>ci` (`K`) | LSP definition / references / hover inspect |
+| `<Space>ca` / `<Space>cr` / `<Space>cf` / `<Space>cs` | LSP code action / rename / format / document symbols |
+| `<Space>dd` / `dn` / `dp` & `<Space>xx` / `xX` | Diagnostics float / next / prev & Trouble workspace/buffer drawer |
+| `<Space>su` / `sj` / `sn` / `sp` / `sa` / `sal` | Multicursor above/below/next/prev/all/align (`Esc` clears) |
+| `<Space>sw` (Visual) | Surround selection with `()`, `[]`, `{}`, quotes, or `<tag>` |
 | `<Space>ys` / `<Space>yf` | Pick YAML schema (GitLab/K8s/Compose/Ansible) / switch YAML filetype (`yaml`/`helm`/`ansible`) |
 | `<Space>gg` | Floating `lazygit` inside Neovim (commit, pull, push, branch, rebase — GPG/SSH TTY safe) |
 | `<Space>gd` / `gh` / `gH` / `gq` | `diffview.nvim` side-by-side diff & 3-way merge view / file history / repo history / close |
 | `<Space>gb` / `gc` / `gs` | Telescope Git branches / commits / modified status |
 | `<Space>cn` / `cp` / `co` / `ct` / `cb` | Merge conflict next / prev / choose ours / theirs / base (inside Diffview) |
 | `<Space>hn` / `hp` / `hs` / `hr` / `hb` | Git next/prev hunk, stage, reset, blame (`gitsigns`) |
-| `<Space>w` / `<Space>q` | Save / quit |
-| `Ctrl-h / j / k / l` | Move between Neovim splits |
+| `<Space>w` / `<Space>qq` / `<Space>qj` | Save (also auto-saves on `InsertLeave`) / quit window / replay `@q` macro |
 
 ---
 

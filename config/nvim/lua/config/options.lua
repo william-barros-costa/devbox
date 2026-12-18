@@ -1,6 +1,9 @@
--- Core editor options & OSC 52 write-only clipboard (avoids Kitty read prompts)
+-- Core editor options, OSC 52 write-only clipboard, safe auto-save, and DevOps filetypes
 
 local opt = vim.opt
+
+-- Let our smart edge-splitting navigate() own Ctrl-h/j/k/l
+vim.g.tmux_navigator_no_mappings = 1
 
 opt.number = true
 opt.relativenumber = true
@@ -48,6 +51,16 @@ vim.g.clipboard = {
   },
 }
 opt.clipboard = "unnamedplus"
+
+-- Auto-save real file buffers when leaving insert mode (skips Oil, Telescope, Diffview, terminals)
+vim.api.nvim_create_autocmd("InsertLeave", {
+  callback = function(args)
+    local bo = vim.bo[args.buf]
+    if bo.buftype == "" and bo.modifiable and not bo.readonly and vim.api.nvim_buf_get_name(args.buf) ~= "" then
+      vim.cmd("silent! update")
+    end
+  end,
+})
 
 -- DevOps filetype associations (only mark templates/*.yml as helm inside a real Helm chart)
 local function helm_or_yaml(path)

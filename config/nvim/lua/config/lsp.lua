@@ -179,11 +179,17 @@ end
 vim.api.nvim_create_autocmd("LspAttach", {
   callback = function(ev)
     local opts = { buffer = ev.buf, silent = true }
-    vim.keymap.set("n", "gd", vim.lsp.buf.definition, vim.tbl_extend("force", opts, { desc = "Go to definition" }))
-    vim.keymap.set("n", "gr", vim.lsp.buf.references, vim.tbl_extend("force", opts, { desc = "Find references" }))
-    vim.keymap.set("n", "K", vim.lsp.buf.hover, vim.tbl_extend("force", opts, { desc = "Hover docs" }))
-    vim.keymap.set("n", "<leader>rn", vim.lsp.buf.rename, vim.tbl_extend("force", opts, { desc = "Rename symbol" }))
-    vim.keymap.set("n", "<leader>ca", vim.lsp.buf.code_action, vim.tbl_extend("force", opts, { desc = "Code action" }))
-    vim.keymap.set("n", "<leader>f", function() vim.lsp.buf.format({ async = true }) end, vim.tbl_extend("force", opts, { desc = "Format buffer" }))
+    local map = function(lhs, rhs, desc)
+      vim.keymap.set("n", lhs, rhs, vim.tbl_extend("force", opts, { desc = desc }))
+    end
+    map("gd", vim.lsp.buf.definition, "Go to definition")
+    map("<leader>cd", vim.lsp.buf.definition, "Code: go to definition")
+    map("gr", vim.lsp.buf.references, "Find references")
+    map("K", vim.lsp.buf.hover, "Hover docs")
+    map("<leader>ci", vim.lsp.buf.hover, "Code: inspect / hover docs")
+    map("<leader>cr", vim.lsp.buf.rename, "Code: rename symbol")
+    map("<leader>ca", vim.lsp.buf.code_action, "Code: action")
+    map("<leader>cf", function() vim.lsp.buf.format({ async = true }) end, "Code: format buffer")
+    map("<leader>cs", "<cmd>Telescope lsp_document_symbols<CR>", "Code: document symbols")
   end,
 })

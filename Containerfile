@@ -134,7 +134,14 @@ RUN set -eux; \
     rm -rf /root/.cache/uv; \
     chmod -R a+rX /opt/uv-tools /opt/uv-python
 
-# 8. Create non-root dev user (works seamlessly with --userns=keep-id)
+# 8. Bake christoomey/vim-tmux-navigator for seamless Ctrl-h/j/k/l between Neovim and tmux
+RUN set -eux; \
+    mkdir -p /opt/tmux-plugins; \
+    git clone --depth 1 https://github.com/christoomey/vim-tmux-navigator.git /opt/tmux-plugins/vim-tmux-navigator; \
+    rm -rf /opt/tmux-plugins/vim-tmux-navigator/.git; \
+    chmod -R a+rX /opt/tmux-plugins
+
+# 9. Create non-root dev user (works seamlessly with --userns=keep-id)
 RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
     && useradd --uid "${USER_UID}" --gid "${USER_GID}" --shell /usr/bin/zsh --create-home "${USERNAME}" \
     && mkdir -p \

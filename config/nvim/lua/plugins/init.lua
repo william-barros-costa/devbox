@@ -1,4 +1,4 @@
--- Pre-baked DevOps Neovim plugin set (synced at container build time)
+-- Pre-baked DevOps Neovim plugin set (synced at container build time; Mason disabled)
 
 return {
   {
@@ -12,6 +12,45 @@ return {
   },
 
   {
+    "goolord/alpha-nvim",
+    dependencies = { "nvim-tree/nvim-web-devicons" },
+    config = function()
+      local alpha = require("alpha")
+      local dashboard = require("alpha.themes.dashboard")
+      dashboard.section.header.val = {
+        [[                                                                           ]],
+        [[                                                                           ]],
+        [[       ████████╗██╗  ██╗███████╗██╗  ██╗ █████╗ ███╗   ██╗███████╗         ]],
+        [[       ╚══██╔══╝██║  ██║██╔════╝██║ ██╔╝██╔══██╗████╗  ██║██╔════╝         ]],
+        [[          ██║   ███████║█████╗  █████╔╝ ███████║██╔██╗ ██║█████╗           ]],
+        [[          ██║   ██╔══██║██╔══╝  ██╔═██╗ ██╔══██║██║╚██╗██║██╔══╝           ]],
+        [[          ██║   ██║  ██║███████╗██║  ██╗██║  ██║██║ ╚████║███████╗         ]],
+        [[          ╚═╝   ╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚══════╝         ]],
+        [[                                                                           ]],
+      }
+      dashboard.section.buttons.val = {
+        dashboard.button("f", "󰈞  Find file", "<cmd>Telescope find_files<CR>"),
+        dashboard.button("g", "󰊄  Live grep", "<cmd>Telescope live_grep<CR>"),
+        dashboard.button("r", "󰋚  Recent files", "<cmd>Telescope oldfiles<CR>"),
+        dashboard.button("e", "󰙅  File explorer (Oil)", "<cmd>Oil<CR>"),
+        dashboard.button("q", "󰅚  Quit", "<cmd>qa<CR>"),
+      }
+      alpha.setup(dashboard.opts)
+    end,
+  },
+
+  {
+    "christoomey/vim-tmux-navigator",
+    cmd = {
+      "TmuxNavigateLeft",
+      "TmuxNavigateDown",
+      "TmuxNavigateUp",
+      "TmuxNavigateRight",
+      "TmuxNavigatePrevious",
+    },
+  },
+
+  {
     "nvim-treesitter/nvim-treesitter",
     lazy = false,
     build = ":TSUpdate",
@@ -20,27 +59,167 @@ return {
   { "neovim/nvim-lspconfig" },
 
   {
+    "windwp/nvim-autopairs",
+    event = "InsertEnter",
+    config = function()
+      require("nvim-autopairs").setup({
+        enable_check_bracket_line = true,
+        enable_moveright = true,
+        enable_afterquote = true,
+      })
+      local ok_cmp, cmp = pcall(require, "cmp")
+      if ok_cmp then
+        local cmp_autopairs = require("nvim-autopairs.completion.cmp")
+        cmp.event:on("confirm_done", cmp_autopairs.on_confirm_done())
+      end
+    end,
+  },
+
+  {
+    "L3MON4D3/LuaSnip",
+    dependencies = {
+      "saadparwaiz1/cmp_luasnip",
+      "rafamadriz/friendly-snippets",
+    },
+    config = function()
+      require("luasnip.loaders.from_vscode").lazy_load()
+    end,
+  },
+
+  {
     "hrsh7th/nvim-cmp",
     dependencies = {
       "hrsh7th/cmp-nvim-lsp",
       "hrsh7th/cmp-buffer",
       "hrsh7th/cmp-path",
+      "saadparwaiz1/cmp_luasnip",
     },
     config = function()
       local cmp = require("cmp")
+      local luasnip = require("luasnip")
+
+      local has_words_before = function()
+        local line, col = unpack(vim.api.nvim_win_get_cursor(0))
+        return col ~= 0 and vim.api.nvim_buf_get_lines(0, line - 1, line, true)[1]:sub(col, col):match("%s") == nil
+      end
+
       cmp.setup({
+        snippet = {
+          expand = function(args)
+            luasnip.lsp_expand(args.body)
+          end,
+        },
+        window = {
+          completion = cmp.config.window.bordered(),
+          documentation = cmp.config.window.bordered(),
+        },
         mapping = cmp.mapping.preset.insert({
           ["<C-Space>"] = cmp.mapping.complete(),
+          ["<C-e>"] = cmp.mapping.abort(),
+          ["<C-n>"] = cmp.mapping.select_next_item(),
+          ["<C-p>"] = cmp.mapping.select_prev_item(),
           ["<CR>"] = cmp.mapping.confirm({ select = true }),
-          ["<Tab>"] = cmp.mapping.select_next_item(),
-          ["<S-Tab>"] = cmp.mapping.select_prev_item(),
+          ["<Tab>"] = cmp.mapping(function(fallback)
+            if cmp.visible() then
+              cmp.select_next_item()
+            elseif luasnip.expand_or_jumpable() then
+              luasnip.expand_or_jump()
+            elseif has_words_before() then
+              cmp.complete()
+            else
+              fallback()
+            end
+          end, { "i", "s" }),
+          ["<S-Tab>"] = cmp.mapping(function(fallback)
+            if cmp.visible() then
+              cmp.select_prev_item()
+            elseif luasnip.jumpable(-1) then
+              luasnip.jump(-1)
+            else
+              fallback()
+            end
+          end, { "i", "s" }),
         }),
         sources = cmp.config.sources({
-          { name = "nvim_lsp" },
-          { name = "path" },
-          { name = "buffer" },
+          { name = "nvim_lsp", priority = 100 },
+          { name = "luasnip", priority = 90 },
+          { name = "path", priority = 20 },
+          { name = "buffer", priority = 10 },
         }),
       })
+    end,
+  },
+
+  {
+    "lukas-reineke/indent-blankline.nvim",
+    main = "ibl",
+    config = function()
+      local highlight = {
+        "RainbowRed",
+        "RainbowYellow",
+        "RainbowBlue",
+        "RainbowOrange",
+        "RainbowGreen",
+        "RainbowViolet",
+        "RainbowCyan",
+      }
+      local hooks = require("ibl.hooks")
+      hooks.register(hooks.type.HIGHLIGHT_SETUP, function()
+        vim.api.nvim_set_hl(0, "RainbowRed", { fg = "#E06C75" })
+        vim.api.nvim_set_hl(0, "RainbowYellow", { fg = "#E5C07B" })
+        vim.api.nvim_set_hl(0, "RainbowBlue", { fg = "#61AFEF" })
+        vim.api.nvim_set_hl(0, "RainbowOrange", { fg = "#D19A66" })
+        vim.api.nvim_set_hl(0, "RainbowGreen", { fg = "#98C379" })
+        vim.api.nvim_set_hl(0, "RainbowViolet", { fg = "#C678DD" })
+        vim.api.nvim_set_hl(0, "RainbowCyan", { fg = "#56B6C2" })
+      end)
+      require("ibl").setup({ indent = { highlight = highlight } })
+    end,
+  },
+
+  { "hiphish/rainbow-delimiters.nvim" },
+
+  {
+    "folke/trouble.nvim",
+    cmd = "Trouble",
+    opts = {},
+    keys = {
+      { "<leader>xx", "<cmd>Trouble diagnostics toggle<CR>", desc = "Workspace diagnostics (Trouble)" },
+      { "<leader>xX", "<cmd>Trouble diagnostics toggle filter.buf=0<CR>", desc = "Buffer diagnostics (Trouble)" },
+      { "<leader>cl", "<cmd>Trouble lsp toggle focus=false win.position=right<CR>", desc = "LSP refs/defs (Trouble)" },
+      { "<leader>xQ", "<cmd>Trouble qflist toggle<CR>", desc = "Quickfix list (Trouble)" },
+    },
+  },
+
+  {
+    "jake-stewart/multicursor.nvim",
+    branch = "1.0",
+    config = function()
+      local mc = require("multicursor-nvim")
+      mc.setup()
+      local set = vim.keymap.set
+
+      set({ "n", "x" }, "<leader>su", function() mc.lineAddCursor(-1) end, { desc = "Multicursor: add above" })
+      set({ "n", "x" }, "<leader>sj", function() mc.lineAddCursor(1) end, { desc = "Multicursor: add below" })
+      set({ "n", "x" }, "<leader>sn", function() mc.matchAddCursor(1) end, { desc = "Multicursor: match next" })
+      set({ "n", "x" }, "<leader>sp", function() mc.matchAddCursor(-1) end, { desc = "Multicursor: match prev" })
+      set({ "n", "x" }, "<leader>sa", mc.matchAllAddCursors, { desc = "Multicursor: match all" })
+      set("n", "<leader>sal", mc.alignCursors, { desc = "Multicursor: align cursors" })
+
+      -- Esc clears multicursors when active, otherwise clears search highlight
+      set({ "n", "x" }, "<Esc>", function()
+        if mc.hasCursors() then
+          mc.clearCursors()
+        else
+          vim.cmd("nohlsearch")
+        end
+      end, { desc = "Clear multicursors / search highlight" })
+
+      local hl = vim.api.nvim_set_hl
+      hl(0, "MultiCursorCursor", { reverse = true })
+      hl(0, "MultiCursorVisual", { link = "Visual" })
+      hl(0, "MultiCursorSign", { link = "SignColumn" })
+      hl(0, "MultiCursorMatchPreview", { link = "Search" })
     end,
   },
 
@@ -48,13 +227,16 @@ return {
     "nvim-telescope/telescope.nvim",
     dependencies = { "nvim-lua/plenary.nvim" },
     keys = {
+      { "<C-p>", "<cmd>Telescope git_files<CR>", desc = "Find git files" },
       { "<leader>ff", "<cmd>Telescope find_files<CR>", desc = "Find files" },
       { "<leader>fg", "<cmd>Telescope live_grep<CR>", desc = "Live grep (rg)" },
       { "<leader>fb", "<cmd>Telescope buffers<CR>", desc = "Switch buffer" },
+      { "<leader>fr", "<cmd>Telescope oldfiles<CR>", desc = "Recent files" },
+      { "<leader>fs", "<cmd>Telescope lsp_document_symbols<CR>", desc = "LSP document symbols" },
       { "<leader>fh", "<cmd>Telescope help_tags<CR>", desc = "Help tags" },
-      { "<leader>gb", "<cmd>Telescope git_branches<CR>", desc = "Git branches (Telescope)" },
-      { "<leader>gc", "<cmd>Telescope git_commits<CR>", desc = "Git commits (Telescope)" },
-      { "<leader>gs", "<cmd>Telescope git_status<CR>", desc = "Git status (Telescope)" },
+      { "<leader>gb", "<cmd>Telescope git_branches<CR>", desc = "Git branches" },
+      { "<leader>gc", "<cmd>Telescope git_commits<CR>", desc = "Git commits" },
+      { "<leader>gs", "<cmd>Telescope git_status<CR>", desc = "Git status" },
     },
     opts = {
       defaults = {
@@ -72,6 +254,13 @@ return {
     },
     opts = {
       view_options = { show_hidden = true },
+      keymaps = {
+        ["q"] = "actions.close",
+        ["<C-h>"] = false,
+        ["<C-l>"] = false,
+        ["<C-s>"] = "actions.select_split",
+        ["<C-v>"] = "actions.select_vsplit",
+      },
     },
   },
 
@@ -132,6 +321,18 @@ return {
   {
     "folke/which-key.nvim",
     event = "VeryLazy",
-    opts = {},
+    opts = {
+      spec = {
+        { "<leader>f", group = "Find (Telescope)" },
+        { "<leader>c", group = "Code / LSP" },
+        { "<leader>d", group = "Diagnostics" },
+        { "<leader>g", group = "Git" },
+        { "<leader>h", group = "Git Hunks" },
+        { "<leader>s", group = "Multicursor / Surround" },
+        { "<leader>x", group = "Trouble" },
+        { "<leader>y", group = "YAML / DevOps" },
+        { "<leader>q", group = "Quit / Macros" },
+      },
+    },
   },
 }
