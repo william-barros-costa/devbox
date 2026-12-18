@@ -6,7 +6,7 @@ set -eu
 
 PROFILES_ROOT="${DEVBOX_PROFILES_DIR:-$HOME/.local/share/devbox/profiles}"
 SRC_ROOT="${DEVBOX_SRC_DIR:-$HOME/src}"
-DEFAULT_IMAGE="${DEVBOX_IMAGE:-localhost/devbox:latest}"
+DEFAULT_IMAGE="${DEVBOX_IMAGE:-ghcr.io/william-barros-costa/devbox:latest}"
 CONTAINER_PREFIX="devbox-"
 
 usage() {
@@ -239,6 +239,7 @@ cmd_up() {
   chmod 0700 "$pdir/ssh"
 
   sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
+  sock="${sock#unix://}"
   sock_exists="$(podman info --format '{{.Host.RemoteSocket.Exists}}' 2>/dev/null || echo false)"
   os_name="$(uname -s)"
 
@@ -274,9 +275,12 @@ cmd_up() {
       --network=host \
       -v "$SRC_ROOT/$name:/home/dev/src"
   else
-    # macOS (Podman Machine): publish common OIDC/OAuth loopback callback ports
-    # and keep source code in a fast VM-native named volume (avoids VirtioFS lag).
+    # macOS (Podman Machine runs Fedora CoreOS with SELinux + UID 501):
+    # keep-id + label=disable align UID/SELinux for VM socket & profile mounts;
+    # publish common OIDC/OAuth loopback callback ports and use a fast VM volume for src.
     set -- "$@" \
+      --userns=keep-id:uid=1000,gid=1000 \
+      --security-opt label=disable \
       -p 127.0.0.1:8250:8250 \
       -p 127.0.0.1:8000:8000 \
       -p 127.0.0.1:7171:7171 \
