@@ -9,6 +9,7 @@ ARG USERNAME=dev
 ARG USER_UID=1000
 ARG USER_GID=1000
 ARG CHAWAN_VERSION=0.5.4
+ARG NIM_VERSION=2.2.12
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=en_US.UTF-8 \
@@ -76,14 +77,20 @@ RUN set -eux; \
       dpkg -i /tmp/chawan.deb; \
       rm -f /tmp/chawan.deb; \
     else \
-      apt-get update && apt-get install -y --no-install-recommends nim libcurl4-openssl-dev libssl-dev libbrotli-dev libssh2-1-dev pkg-config; \
+      apt-get update && apt-get install -y --no-install-recommends \
+        libbrotli1 libssh2-1t64 libssl3t64 \
+        libcurl4-openssl-dev libssl-dev libbrotli-dev libssh2-1-dev pkg-config; \
+      curl -fsSL "https://nim-lang.org/download/nim-${NIM_VERSION}-linux_${TARGETARCH}.tar.xz" -o /tmp/nim.tar.xz; \
+      mkdir -p /tmp/nim && tar -xJf /tmp/nim.tar.xz -C /tmp/nim --strip-components=1; \
       curl -fsSL "https://git.sr.ht/~bptato/chawan/archive/v${CHAWAN_VERSION}.tar.gz" -o /tmp/chawan.tar.gz; \
       mkdir -p /tmp/chawan-src && tar -xzf /tmp/chawan.tar.gz -C /tmp/chawan-src --strip-components=1; \
-      make -C /tmp/chawan-src -j"$(nproc)" && make -C /tmp/chawan-src install; \
-      rm -rf /tmp/chawan.tar.gz /tmp/chawan-src; \
-      apt-get purge -y --auto-remove nim libcurl4-openssl-dev libssl-dev libbrotli-dev libssh2-1-dev pkg-config; \
+      PATH="/tmp/nim/bin:${PATH}" make -C /tmp/chawan-src -j"$(nproc)"; \
+      PATH="/tmp/nim/bin:${PATH}" make -C /tmp/chawan-src install; \
+      rm -rf /tmp/nim /tmp/nim.tar.xz /tmp/chawan.tar.gz /tmp/chawan-src; \
+      apt-get purge -y --auto-remove libcurl4-openssl-dev libssl-dev libbrotli-dev libssh2-1-dev pkg-config; \
       rm -rf /var/lib/apt/lists/*; \
-    fi
+    fi; \
+    cha --version
 
 # 4. Install mise and bake all pinned CLI/TUI tools & LSPs into read-only /opt/mise
 RUN set -eux; \
@@ -131,6 +138,9 @@ RUN set -eux; \
 RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
     && useradd --uid "${USER_UID}" --gid "${USER_GID}" --shell /usr/bin/zsh --create-home "${USERNAME}" \
     && mkdir -p \
+         "/home/${USERNAME}/.aws" \
+         "/home/${USERNAME}/.kube" \
+         "/home/${USERNAME}/.ssh" \
          "/home/${USERNAME}/.config/tmux" \
          "/home/${USERNAME}/.config/zsh" \
          "/home/${USERNAME}/.config/ezlo/specs" \
@@ -148,6 +158,7 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          /etc/devbox/ca \
          /etc/devbox/profile-recipes \
          /usr/local/lib/devbox \
+    && chmod 0700 "/home/${USERNAME}/.ssh" \
     && chown -R "${USER_UID}:${USER_GID}" "/home/${USERNAME}"
 
 # 9. Copy helper scripts and dotfiles
