@@ -52,6 +52,9 @@ return {
       { "<leader>fg", "<cmd>Telescope live_grep<CR>", desc = "Live grep (rg)" },
       { "<leader>fb", "<cmd>Telescope buffers<CR>", desc = "Switch buffer" },
       { "<leader>fh", "<cmd>Telescope help_tags<CR>", desc = "Help tags" },
+      { "<leader>gb", "<cmd>Telescope git_branches<CR>", desc = "Git branches (Telescope)" },
+      { "<leader>gc", "<cmd>Telescope git_commits<CR>", desc = "Git commits (Telescope)" },
+      { "<leader>gs", "<cmd>Telescope git_status<CR>", desc = "Git status (Telescope)" },
     },
     opts = {
       defaults = {
@@ -70,6 +73,34 @@ return {
     opts = {
       view_options = { show_hidden = true },
     },
+  },
+
+  {
+    "sindrets/diffview.nvim",
+    dependencies = { "nvim-tree/nvim-web-devicons" },
+    cmd = { "DiffviewOpen", "DiffviewClose", "DiffviewFileHistory" },
+    keys = {
+      { "<leader>gd", "<cmd>DiffviewOpen<CR>", desc = "Git diff / merge view (Diffview)" },
+      { "<leader>gh", "<cmd>DiffviewFileHistory %<CR>", desc = "Git current file history" },
+      { "<leader>gH", "<cmd>DiffviewFileHistory<CR>", desc = "Git repo commit history" },
+      { "<leader>gq", "<cmd>DiffviewClose<CR>", desc = "Close Diffview" },
+    },
+    opts = function()
+      local actions = require("diffview.actions")
+      return {
+        keymaps = {
+          view = {
+            -- Portuguese-keyboard friendly merge conflict navigation & resolution (no [ / ])
+            { "n", "<leader>cn", actions.next_conflict, { desc = "Next merge conflict" } },
+            { "n", "<leader>cp", actions.prev_conflict, { desc = "Previous merge conflict" } },
+            { "n", "<leader>co", actions.conflict_choose("ours"), { desc = "Conflict: choose ours" } },
+            { "n", "<leader>ct", actions.conflict_choose("theirs"), { desc = "Conflict: choose theirs" } },
+            { "n", "<leader>cb", actions.conflict_choose("base"), { desc = "Conflict: choose base" } },
+            { "n", "<leader>ca", actions.conflict_choose("all"), { desc = "Conflict: choose all" } },
+          },
+        },
+      }
+    end,
   },
 
   {

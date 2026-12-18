@@ -130,6 +130,10 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | `<Space>ca` / `<Space>rn` / `<Space>f` | LSP code action / rename / format buffer |
 | `<Space>dd` / `<Space>dn` / `<Space>dp` | Show / next / previous diagnostic |
 | `<Space>ys` / `<Space>yf` | Pick YAML schema (GitLab/K8s/Compose/Ansible) / switch YAML filetype (`yaml`/`helm`/`ansible`) |
+| `<Space>gg` | Floating `lazygit` inside Neovim (commit, pull, push, branch, rebase — GPG/SSH TTY safe) |
+| `<Space>gd` / `gh` / `gH` / `gq` | `diffview.nvim` side-by-side diff & 3-way merge view / file history / repo history / close |
+| `<Space>gb` / `gc` / `gs` | Telescope Git branches / commits / modified status |
+| `<Space>cn` / `cp` / `co` / `ct` / `cb` | Merge conflict next / prev / choose ours / theirs / base (inside Diffview) |
 | `<Space>hn` / `hp` / `hs` / `hr` / `hb` | Git next/prev hunk, stage, reset, blame (`gitsigns`) |
 | `<Space>w` / `<Space>q` | Save / quit |
 | `Ctrl-h / j / k / l` | Move between Neovim splits |
