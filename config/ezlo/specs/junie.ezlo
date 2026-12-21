@@ -1,0 +1,41 @@
+# JetBrains Junie CLI & company skills sync specs & recipes
+
+cmd junie "JetBrains Junie AI coding agent CLI"
+  effect write
+  opt --plan "Start interactive mode in Plan Mode"
+  opt --resume "Resume the last Junie session"
+  opt --review "Run a read-only code review on current branch" effect read
+  opt --ship "Review branch and fix findings until approved"
+  opt --goal "Run in orchestrated step-by-step mode"
+  opt --model <model> = mix.lite | mix.normal | mix.hard | mix.frontier "Model or preset"
+  opt --effort <effort> = none | minimal | low | medium | high | xhigh | max "Reasoning effort"
+  opt --provider <provider> = openai | anthropic | google | xai | openrouter | copilot | litellm "BYOK provider"
+  opt -p --project <dir> dir "Project directory"
+  opt --agent <agent> "Custom main agent name"
+  opt --skill-location <dir...> dir "Additional skills directory"
+  opt --extensions-default-location <dir> dir "Override extensions directory"
+  opt --skip-update-check "Skip startup update check"
+  arg [task]
+
+  recipe "Start Junie in Plan Mode"
+    $ junie --plan
+
+  recipe "Resume last Junie session"
+    $ junie --resume
+
+  recipe "Run Junie read-only code review on current branch"
+    $ junie --review
+
+cmd junie list-models "Print available Junie models as JSON"
+  effect read
+
+cmd junie update "Update Junie CLI to latest build"
+  effect write
+
+cmd junie-sync "Clone/pull company Bitbucket Junie skills & extensions into ~/.junie"
+  effect write
+  opt --run-installer "Also execute repo install.sh if present"
+  arg [repo_url]
+
+  recipe "Pull latest company Junie skills and extensions"
+    $ junie-sync

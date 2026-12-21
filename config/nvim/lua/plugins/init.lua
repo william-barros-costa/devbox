@@ -328,6 +328,7 @@ return {
         { "<leader>d", group = "Diagnostics" },
         { "<leader>g", group = "Git" },
         { "<leader>h", group = "Git Hunks" },
+        { "<leader>j", group = "Junie AI" },
         { "<leader>s", group = "Multicursor / Surround" },
         { "<leader>x", group = "Trouble" },
         { "<leader>y", group = "YAML / DevOps" },

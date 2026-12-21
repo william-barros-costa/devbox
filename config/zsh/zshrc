@@ -1,7 +1,7 @@
 # Conflict-free Zsh config for devbox (prepared for ezlo in Phase 2)
 
 # 1. Core paths, live profile env, & corporate CA bundle
-export PATH="/opt/mise/shims:/opt/npm-global/bin:/opt/uv-tools/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export PATH="/home/dev/.local/bin:/opt/mise/shims:/opt/npm-global/bin:/opt/uv-tools/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export EDITOR="nvim"
 export VISUAL="nvim"
 export BROWSER="/usr/local/bin/devbox-open"

@@ -84,6 +84,7 @@ jobs:
             glab --version
             harness --version
             drone --version
+            junie --version
             aws --version
             /usr/local/lib/devbox/doctor.sh --tls https://github.com
           '

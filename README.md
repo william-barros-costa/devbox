@@ -83,7 +83,7 @@ Checks terminal rendering, all CLI/TUI tools, 9 Neovim LSPs, `ezlo check`, `podm
 | `devbox attach <client>` | Attach to `tmux` inside `devbox-<client>` |
 | `devbox exec <client> -- <cmd...>` | Run a command outside `tmux` (e.g., `devbox exec acme -- cha https://...`) |
 | `devbox upgrade <client> [--image <ref>]` | Pull latest image and recreate container cleanly (use a dated tag to roll back) |
-| `devbox setup <client> <all\|git\|ssh\|gitlab\|gpg\|aws\|jira\|harness\|drone>` | Configure client Git, SSH (+ ssh-agent), GitLab, GPG, AWS SSO, Jira, Harness CLI, and Drone CI |
+| `devbox setup <client> <all\|git\|ssh\|gitlab\|gpg\|aws\|jira\|harness\|drone\|junie>` | Configure Git, SSH, GitLab, GPG, AWS SSO, Jira, Harness, Drone, and Junie (+ Bitbucket skills sync) |
 | `devbox doctor <client> [--tls <url>] [--visual]` | Run automated environment, TLS, Podman, and auth checks |
 | `devbox backup <client> [file.tar.gz]` | Archive profile configs (plus macOS named `src` volume) |
 | `devbox restore <client> <file.tar.gz>` | Restore a client backup on a new laptop |
@@ -141,6 +141,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | `<Space>gb` / `gc` / `gs` | Telescope Git branches / commits / modified status |
 | `<Space>cn` / `cp` / `co` / `ct` / `cb` | Merge conflict next / prev / choose ours / theirs / base (inside Diffview) |
 | `<Space>hn` / `hp` / `hs` / `hr` / `hb` | Git next/prev hunk, stage, reset, blame (`gitsigns`) |
+| `<Space>jj` / `jf` / `jr` | Floating Junie AI (`Ctrl-q` hides keeping session alive) / send current `@file` / branch `--review` |
 | `<Space>w` / `<Space>qq` / `<Space>qj` | Save (also auto-saves on `InsertLeave`) / quit window / replay `@q` macro |
 
 ---
@@ -159,6 +160,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | **IaC & Config Mgmt** | `tenv` (`tofu` pre-seeded / `terraform` / `terragrunt`), `tflint`, `ansible`, `ansible-lint` | `tftui` |
 | **Secrets & Auth** | `sops`, `age`, `vault`, `op` (1Password), `passage` | — |
 | **HTTP / API & Data** | `xh`, `hurl`, `grpcurl`, `jq`, `yq` | `posting` |
+| **AI Coding Agent** | `junie` (JetBrains Junie CLI), `junie-sync` (Bitbucket skills/extensions sync) | `junie` TUI + Neovim `<Space>jj` float |
 | **Comms, Tickets & Docs** | `himalaya`, `jira`, `glow`, `tldr` (offline cache) | `aerc`, `iamb`, `cha` (Chawan) |
 
 ---

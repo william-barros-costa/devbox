@@ -24,7 +24,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_TOOL_DIR=/opt/uv-tools \
     UV_TOOL_BIN_DIR=/opt/uv-tools/bin \
     UV_PYTHON_INSTALL_DIR=/opt/uv-python \
-    PATH="/opt/mise/shims:/opt/npm-global/bin:/opt/uv-tools/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    PATH="/home/dev/.local/bin:/opt/mise/shims:/opt/npm-global/bin:/opt/uv-tools/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # 1. Core OS packages (minimal base layer; CLI/TUI tools come from mise/uv/npm)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -164,6 +164,8 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          "/home/${USERNAME}/.ssh" \
          "/home/${USERNAME}/.gnupg" \
          "/home/${USERNAME}/.harness" \
+         "/home/${USERNAME}/.junie" \
+         "/home/${USERNAME}/.local/bin" \
          "/home/${USERNAME}/.config/tmux" \
          "/home/${USERNAME}/.config/zsh" \
          "/home/${USERNAME}/.config/ezlo/specs" \
@@ -181,11 +183,20 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          /etc/devbox/ca \
          /etc/devbox/profile-recipes \
          /usr/local/lib/devbox \
-    && chmod 0700 "/home/${USERNAME}/.ssh" "/home/${USERNAME}/.gnupg" "/home/${USERNAME}/.harness" \
+    && chmod 0700 "/home/${USERNAME}/.ssh" "/home/${USERNAME}/.gnupg" "/home/${USERNAME}/.harness" "/home/${USERNAME}/.junie" \
     && chown -R "${USER_UID}:${USER_GID}" "/home/${USERNAME}"
 
-# 9. Copy helper scripts and dotfiles
+# 10. Install JetBrains Junie CLI (multi-arch: linux-amd64 & linux-arm64) into /home/dev/.local
+USER dev
+RUN set -eux; \
+    curl -fsSL https://junie.jetbrains.com/install.sh | bash; \
+    /home/dev/.local/bin/junie --version; \
+    rm -rf /home/dev/.junie/logs /home/dev/.zshrc
+USER root
+
+# 11. Copy helper scripts and dotfiles
 COPY --chmod=0755 bin/devbox-open /usr/local/bin/devbox-open
+COPY --chmod=0755 bin/junie-sync /usr/local/bin/junie-sync
 COPY --chmod=0755 scripts/entrypoint.sh /usr/local/lib/devbox/entrypoint.sh
 COPY --chmod=0755 scripts/doctor.sh /usr/local/lib/devbox/doctor.sh
 

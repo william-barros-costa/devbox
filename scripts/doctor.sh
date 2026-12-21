@@ -57,7 +57,7 @@ fi
 echo
 echo "2. Core CLI / TUI Toolchain"
 for bin in zsh ezlo nvim starship fzf fd rg bat eza zoxide direnv delta jq yq \
-           lazygit glab harness drone kubectl kubie k9s stern helm kustomize argocd flux \
+           lazygit glab harness drone junie junie-sync kubectl kubie k9s stern helm kustomize argocd flux \
            aws assume session-manager-plugin podman docker podman-tui dive skopeo \
            tenv tofu tflint tftui ansible ansible-lint \
            sops age vault op passage \
@@ -159,7 +159,7 @@ fi
 
 echo
 echo "7. Profile Mounts, SSH/GPG Agents, Git Identity & Client Auth"
-for dir in "${HOME}/.aws" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/.harness" "${HOME}/src" "${HOME}/.local/state/devbox"; do
+for dir in "${HOME}/.aws" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/.harness" "${HOME}/.junie" "${HOME}/src" "${HOME}/.local/state/devbox"; do
   if [ -d "$dir" ] && [ -w "$dir" ]; then
     ok "writable: $dir"
   else
@@ -242,6 +242,10 @@ if [ -n "${DRONE_SERVER:-}" ]; then
     warn "DRONE_SERVER set (${DRONE_SERVER}), but drone info failed (run: devbox setup ${DEVBOX_PROFILE:-<client>} drone)"
   fi
 fi
+
+junie_skills="$(find "${HOME}/.junie/skills" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+junie_exts="$(find "${HOME}/.junie/extensions" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+ok "Junie CLI ready (${junie_skills} skill(s), ${junie_exts} extension(s) in ~/.junie)"
 
 echo
 echo "=== Summary: ${PASS} passed, ${WARN} warnings, ${FAIL} failed ==="

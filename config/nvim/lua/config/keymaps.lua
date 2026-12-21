@@ -108,3 +108,87 @@ local function open_floating_lazygit()
 end
 
 map("n", "<leader>gg", open_floating_lazygit, { desc = "Git UI (floating lazygit)" })
+
+-- Persistent toggleable floating Junie CLI window (Telescope-style frame; preserves session when hidden)
+local junie_state = { buf = nil, win = nil, job = nil }
+
+local function junie_float_opts(title)
+  local width = math.floor(vim.o.columns * 0.92)
+  local height = math.floor(vim.o.lines * 0.90)
+  return {
+    relative = "editor",
+    width = width,
+    height = height,
+    row = math.floor((vim.o.lines - height) / 2),
+    col = math.floor((vim.o.columns - width) / 2),
+    style = "minimal",
+    border = "rounded",
+    title = title or " junie (Ctrl-q to hide) ",
+    title_pos = "center",
+  }
+end
+
+local function toggle_junie()
+  if junie_state.win and vim.api.nvim_win_is_valid(junie_state.win) then
+    vim.api.nvim_win_close(junie_state.win, true)
+    junie_state.win = nil
+    vim.cmd("checktime")
+    return
+  end
+
+  if not (junie_state.buf and vim.api.nvim_buf_is_valid(junie_state.buf)) then
+    junie_state.buf = vim.api.nvim_create_buf(false, true)
+    junie_state.win = vim.api.nvim_open_win(junie_state.buf, true, junie_float_opts())
+    junie_state.job = vim.fn.termopen("junie", {
+      on_exit = function()
+        if junie_state.win and vim.api.nvim_win_is_valid(junie_state.win) then
+          vim.api.nvim_win_close(junie_state.win, true)
+        end
+        if junie_state.buf and vim.api.nvim_buf_is_valid(junie_state.buf) then
+          vim.api.nvim_buf_delete(junie_state.buf, { force = true })
+        end
+        junie_state = { buf = nil, win = nil, job = nil }
+        vim.cmd("checktime")
+      end,
+    })
+    -- Ctrl-q hides the Junie float without killing your active session
+    vim.keymap.set("t", "<C-q>", function()
+      vim.cmd("stopinsert")
+      toggle_junie()
+    end, { buffer = junie_state.buf, desc = "Hide Junie window (keep session alive)" })
+  else
+    junie_state.win = vim.api.nvim_open_win(junie_state.buf, true, junie_float_opts())
+  end
+  vim.cmd("startinsert")
+end
+
+local function send_file_to_junie()
+  local rel = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(0), ":.")
+  if rel == "" then
+    vim.notify("No file in current buffer to send to Junie", vim.log.levels.WARN)
+    return
+  end
+  if not (junie_state.win and vim.api.nvim_win_is_valid(junie_state.win)) then
+    toggle_junie()
+  end
+  if junie_state.job then
+    vim.fn.chansend(junie_state.job, "@" .. rel .. " ")
+  end
+end
+
+local function open_junie_review()
+  local buf = vim.api.nvim_create_buf(false, true)
+  local win = vim.api.nvim_open_win(buf, true, junie_float_opts(" junie --review "))
+  vim.fn.termopen("junie --review", {
+    on_exit = function()
+      if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
+      if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_delete(buf, { force = true }) end
+      vim.cmd("checktime")
+    end,
+  })
+  vim.cmd("startinsert")
+end
+
+map("n", "<leader>jj", toggle_junie, { desc = "Junie AI (toggle floating window)" })
+map("n", "<leader>jf", send_file_to_junie, { desc = "Junie AI: send current @file" })
+map("n", "<leader>jr", open_junie_review, { desc = "Junie AI: review current branch" })

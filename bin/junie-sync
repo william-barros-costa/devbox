@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# junie-sync — Clone/pull a company Bitbucket (or Git) skills/extensions repo
+# and link all discovered Junie skills, extensions, commands, and agents into ~/.junie/.
+
+set -euo pipefail
+
+REPO_URL="${1:-${JUNIE_SKILLS_REPO:-}}"
+RUN_INSTALLER=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --run-installer) RUN_INSTALLER=1 ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: junie-sync [<git-repo-url>] [--run-installer]
+
+Clones or pulls a Git/Bitbucket repository containing Junie skills/extensions
+into ~/.junie/repos/<name> and symlinks:
+  - every folder containing SKILL.md     -> ~/.junie/skills/<name>
+  - every folder under extensions/       -> ~/.junie/extensions/<name>
+  - every *.md under top-level commands/ -> ~/.junie/commands/<file>
+  - every *.md under top-level agents/   -> ~/.junie/agents/<file>
+
+Defaults to $JUNIE_SKILLS_REPO (set by `devbox setup <client> junie`).
+Pass --run-installer to also execute an install.sh script if present in the repo.
+EOF
+      exit 0
+      ;;
+    --*) ;;
+    *) REPO_URL="$arg" ;;
+  esac
+done
+
+if [ -z "$REPO_URL" ]; then
+  echo "junie-sync: missing repo URL (pass a Bitbucket/Git URL or set JUNIE_SKILLS_REPO)" >&2
+  exit 1
+fi
+
+JUNIE_HOME="${HOME}/.junie"
+REPOS_DIR="${JUNIE_HOME}/repos"
+SKILLS_DIR="${JUNIE_HOME}/skills"
+EXT_DIR="${JUNIE_HOME}/extensions"
+CMD_DIR="${JUNIE_HOME}/commands"
+AGENTS_DIR="${JUNIE_HOME}/agents"
+
+mkdir -p "$REPOS_DIR" "$SKILLS_DIR" "$EXT_DIR" "$CMD_DIR" "$AGENTS_DIR"
+
+# Derive clean directory slug from repo URL (strips trailing .git)
+slug="$(basename "${REPO_URL%/}" .git | tr -d '\n' | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-*//; s/-*$//')"
+[ -n "$slug" ] || slug="company-skills"
+repo_dir="${REPOS_DIR}/${slug}"
+
+if [ -d "${repo_dir}/.git" ]; then
+  echo "Updating ${repo_dir}..."
+  git -C "$repo_dir" pull --ff-only
+else
+  echo "Cloning ${REPO_URL} -> ${repo_dir}..."
+  git clone "$REPO_URL" "$repo_dir"
+fi
+
+skill_count=0
+ext_count=0
+cmd_count=0
+agent_count=0
+
+# 1. Discover and symlink every skill folder containing SKILL.md -> ~/.junie/skills/<name>
+while IFS= read -r -d '' skill_file; do
+  skill_src="$(dirname "$skill_file")"
+  skill_name="$(basename "$skill_src")"
+  # Avoid clobbering if SKILL.md sits at repo root
+  if [ "$skill_src" = "$repo_dir" ]; then
+    skill_name="$slug"
+  fi
+  ln -sfn "$skill_src" "${SKILLS_DIR}/${skill_name}"
+  echo "  [skill]     ${skill_name} -> ${skill_src}"
+  skill_count=$((skill_count + 1))
+done < <(find "$repo_dir" -name "SKILL.md" -not -path "*/.git/*" -print0 | sort -z)
+
+# 2. Symlink extensions/<name> directories -> ~/.junie/extensions/<name>
+if [ -d "${repo_dir}/extensions" ]; then
+  for ext_src in "${repo_dir}/extensions"/*; do
+    [ -d "$ext_src" ] || continue
+    ext_name="$(basename "$ext_src")"
+    ln -sfn "$ext_src" "${EXT_DIR}/${ext_name}"
+    echo "  [extension] ${ext_name} -> ${ext_src}"
+    ext_count=$((ext_count + 1))
+  done
+fi
+
+# 3. Symlink top-level commands/*.md -> ~/.junie/commands/
+if [ -d "${repo_dir}/commands" ]; then
+  for cmd_src in "${repo_dir}/commands"/*.md; do
+    [ -f "$cmd_src" ] || continue
+    cmd_name="$(basename "$cmd_src")"
+    ln -sfn "$cmd_src" "${CMD_DIR}/${cmd_name}"
+    echo "  [command]   ${cmd_name}"
+    cmd_count=$((cmd_count + 1))
+  done
+fi
+
+# 4. Symlink top-level agents/*.md -> ~/.junie/agents/
+if [ -d "${repo_dir}/agents" ]; then
+  for ag_src in "${repo_dir}/agents"/*.md; do
+    [ -f "$ag_src" ] || continue
+    ag_name="$(basename "$ag_src")"
+    ln -sfn "$ag_src" "${AGENTS_DIR}/${ag_name}"
+    echo "  [agent]     ${ag_name}"
+    agent_count=$((agent_count + 1))
+  done
+fi
+
+# 5. Detect marketplace.json (native Junie or Claude-plugin format)
+if [ -f "${repo_dir}/.junie-extension/marketplace.json" ] || [ -f "${repo_dir}/.claude-plugin/marketplace.json" ] || [ -f "${repo_dir}/marketplace.json" ]; then
+  echo
+  echo "Marketplace manifest detected in ${repo_dir}!"
+  echo "Inside Junie, you can also register it directly with:"
+  echo "  /extensions marketplace add ${repo_dir}"
+fi
+
+# 6. Optional repo installer script (only when explicitly opted in)
+if [ "$RUN_INSTALLER" -eq 1 ] && [ -f "${repo_dir}/install.sh" ]; then
+  echo "Running ${repo_dir}/install.sh..."
+  (cd "$repo_dir" && bash ./install.sh)
+elif [ -f "${repo_dir}/install.sh" ]; then
+  echo
+  echo "Note: ${repo_dir}/install.sh exists (not executed automatically)."
+  echo "Review it and run: junie-sync --run-installer"
+fi
+
+echo
+echo "Junie sync complete: ${skill_count} skill(s), ${ext_count} extension(s), ${cmd_count} command(s), ${agent_count} agent(s)."

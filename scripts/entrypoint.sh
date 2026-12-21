@@ -60,6 +60,10 @@ fi
 if [ -d "${HOME}/.harness" ]; then
   chmod 0700 "${HOME}/.harness" 2>/dev/null || true
 fi
+if [ -d "${HOME}/.junie" ]; then
+  chmod 0700 "${HOME}/.junie" 2>/dev/null || true
+  mkdir -p "${HOME}/.junie/skills" "${HOME}/.junie/extensions" "${HOME}/.junie/commands" "${HOME}/.junie/agents" "${HOME}/.junie/repos"
+fi
 
 # 3. Link per-client tool state into profile state WITHOUT touching ~/.local/share/nvim
 mkdir -p "${HOME}/.local/state" "${HOME}/.config"
