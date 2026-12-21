@@ -113,14 +113,34 @@ RUN set -eux; \
 
 COPY mise.toml /etc/mise/config.toml
 
-RUN set -eux; \
-    mise install --yes; \
+RUN --mount=type=secret,id=github_token \
+    set -eu; \
+    if [ -s /run/secrets/github_token ]; then \
+      GITHUB_TOKEN="$(cat /run/secrets/github_token)"; \
+      export GITHUB_TOKEN MISE_GITHUB_TOKEN="$GITHUB_TOKEN"; \
+    fi; \
+    export MISE_HTTP_TIMEOUT=60s MISE_FETCH_REMOTE_VERSIONS_TIMEOUT=30s; \
+    attempt=1; \
+    until mise install --yes; do \
+      if [ "$attempt" -ge 3 ]; then \
+        echo "mise install failed after ${attempt} attempts" >&2; \
+        exit 1; \
+      fi; \
+      echo "mise install attempt ${attempt} failed; retrying in 5s..." >&2; \
+      attempt=$((attempt + 1)); \
+      sleep 5; \
+    done; \
     mise reshim; \
     rm -rf /tmp/mise-cache; \
     chmod -R a+rX /opt/mise /etc/mise
 
 # 5. Pre-seed latest OpenTofu via tenv into /opt/tenv-seed (copied to ~/.cache/tenv on first boot)
-RUN set -eux; \
+RUN --mount=type=secret,id=github_token \
+    set -eu; \
+    if [ -s /run/secrets/github_token ]; then \
+      GITHUB_TOKEN="$(cat /run/secrets/github_token)"; \
+      export GITHUB_TOKEN TENV_GITHUB_TOKEN="$GITHUB_TOKEN"; \
+    fi; \
     mkdir -p /opt/tenv-seed; \
     TENV_ROOT=/opt/tenv-seed tenv tofu install latest; \
     chmod -R a+rX /opt/tenv-seed

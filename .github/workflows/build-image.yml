@@ -63,9 +63,12 @@ jobs:
           echo "arch_tag=${REGISTRY}/${repo_lower}:sha-${short_sha}-${{ matrix.arch }}" >> "${GITHUB_OUTPUT}"
 
       - name: Build native ${{ matrix.arch }} image (includes ezlo check + baked Neovim)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           podman build \
             --platform "linux/${{ matrix.arch }}" \
+            --secret id=github_token,env=GITHUB_TOKEN \
             -f Containerfile \
             -t "${{ steps.meta.outputs.arch_tag }}" \
             .
