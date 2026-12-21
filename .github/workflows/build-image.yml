@@ -82,6 +82,8 @@ jobs:
             podman-tui version
             k9s version --short
             glab --version
+            harness --version
+            drone --version
             aws --version
             /usr/local/lib/devbox/doctor.sh --tls https://github.com
           '

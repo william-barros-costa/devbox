@@ -57,7 +57,7 @@ fi
 echo
 echo "2. Core CLI / TUI Toolchain"
 for bin in zsh ezlo nvim starship fzf fd rg bat eza zoxide direnv delta jq yq \
-           lazygit glab kubectl kubie k9s stern helm kustomize argocd flux \
+           lazygit glab harness drone kubectl kubie k9s stern helm kustomize argocd flux \
            aws assume session-manager-plugin podman docker podman-tui dive skopeo \
            tenv tofu tflint tftui ansible ansible-lint \
            sops age vault op passage \
@@ -159,7 +159,7 @@ fi
 
 echo
 echo "7. Profile Mounts, SSH/GPG Agents, Git Identity & Client Auth"
-for dir in "${HOME}/.aws" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/src" "${HOME}/.local/state/devbox"; do
+for dir in "${HOME}/.aws" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/.harness" "${HOME}/src" "${HOME}/.local/state/devbox"; do
   if [ -d "$dir" ] && [ -w "$dir" ]; then
     ok "writable: $dir"
   else
@@ -222,6 +222,24 @@ if [ -n "${VAULT_ADDR:-}" ]; then
     ok "Vault reachable (${VAULT_ADDR})"
   else
     warn "VAULT_ADDR set (${VAULT_ADDR}), but vault status failed"
+  fi
+fi
+
+if [ -f "${HOME}/.harness/config.yaml" ] || [ -n "${HARNESS_API_KEY:-}" ]; then
+  if timeout 6 harness auth status >/dev/null 2>&1; then
+    ok "Harness CLI authenticated"
+  else
+    warn "Harness config present, but auth status failed (run: devbox setup ${DEVBOX_PROFILE:-<client>} harness)"
+  fi
+else
+  warn "Harness CLI not configured yet for this profile"
+fi
+
+if [ -n "${DRONE_SERVER:-}" ]; then
+  if timeout 6 drone info >/dev/null 2>&1; then
+    ok "Drone CLI authenticated (${DRONE_SERVER})"
+  else
+    warn "DRONE_SERVER set (${DRONE_SERVER}), but drone info failed (run: devbox setup ${DEVBOX_PROFILE:-<client>} drone)"
   fi
 fi
 

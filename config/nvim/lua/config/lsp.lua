@@ -13,6 +13,10 @@ local yaml_schemas = {
     uri = "https://gitlab.com/gitlab-org/gitlab/-/raw/master/app/assets/javascripts/editor/schema/ci.json",
   },
   {
+    name = "Drone CI Pipeline",
+    uri = "https://www.schemastore.org/drone.json",
+  },
+  {
     name = "Kubernetes",
     uri = "kubernetes",
   },
@@ -51,6 +55,12 @@ vim.lsp.config("yamlls", {
       schemaStore = { enable = true },
       schemas = {
         kubernetes = { "k8s/**/*.yaml", "k8s/**/*.yml", "manifests/**/*.yaml", "*.k8s.yaml" },
+        ["https://www.schemastore.org/drone.json"] = {
+          ".drone.yml",
+          ".drone.yaml",
+          "*drone*.yml",
+          "*drone*.yaml",
+        },
         ["https://gitlab.com/gitlab-org/gitlab/-/raw/master/app/assets/javascripts/editor/schema/ci.json"] = {
           ".gitlab-ci.yml",
           ".gitlab-ci.yaml",
@@ -149,6 +159,54 @@ vim.keymap.set("n", "<leader>yf", function()
     end
   end)
 end, { desc = "Switch YAML filetype (yaml / helm / ansible)" })
+
+-- Native `drone lint` semantic syntax checker wired into vim.diagnostic (auto on save + <Space>yd)
+local drone_ns = vim.api.nvim_create_namespace("drone_lint")
+
+local function run_drone_lint(bufnr, notify_ok)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local path = vim.api.nvim_buf_get_name(bufnr)
+  if path == "" or vim.fn.executable("drone") ~= 1 then
+    return
+  end
+
+  vim.system({ "drone", "lint", path }, { text = true }, function(res)
+    vim.schedule(function()
+      if not vim.api.nvim_buf_is_valid(bufnr) then
+        return
+      end
+      if res.code == 0 then
+        vim.diagnostic.reset(drone_ns, bufnr)
+        if notify_ok then
+          vim.notify("drone lint: valid pipeline", vim.log.levels.INFO)
+        end
+        return
+      end
+      local msg = vim.trim((res.stderr ~= "" and res.stderr) or res.stdout or "drone lint failed")
+      local lnum = tonumber(msg:match("line (%d+)")) or 1
+      vim.diagnostic.set(drone_ns, bufnr, {
+        {
+          lnum = math.max(0, lnum - 1),
+          col = 0,
+          severity = vim.diagnostic.severity.ERROR,
+          source = "drone lint",
+          message = msg,
+        },
+      })
+    end)
+  end)
+end
+
+vim.api.nvim_create_autocmd("BufWritePost", {
+  pattern = { ".drone.yml", ".drone.yaml", "*drone*.yml", "*drone*.yaml" },
+  callback = function(ev)
+    run_drone_lint(ev.buf, false)
+  end,
+})
+
+vim.keymap.set("n", "<leader>yd", function()
+  run_drone_lint(0, true)
+end, { desc = "Drone lint current pipeline file" })
 
 vim.lsp.config("lua_ls", {
   settings = {

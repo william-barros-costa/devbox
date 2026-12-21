@@ -83,7 +83,7 @@ Checks terminal rendering, all CLI/TUI tools, 9 Neovim LSPs, `ezlo check`, `podm
 | `devbox attach <client>` | Attach to `tmux` inside `devbox-<client>` |
 | `devbox exec <client> -- <cmd...>` | Run a command outside `tmux` (e.g., `devbox exec acme -- cha https://...`) |
 | `devbox upgrade <client> [--image <ref>]` | Pull latest image and recreate container cleanly (use a dated tag to roll back) |
-| `devbox setup <client> <all\|git\|ssh\|gitlab\|gpg\|aws\|jira>` | Configure client Git identity, SSH keys (+ ssh-agent), GitLab PAT + SSH/GPG upload, GPG signing, AWS SSO, and Jira |
+| `devbox setup <client> <all\|git\|ssh\|gitlab\|gpg\|aws\|jira\|harness\|drone>` | Configure client Git, SSH (+ ssh-agent), GitLab, GPG, AWS SSO, Jira, Harness CLI, and Drone CI |
 | `devbox doctor <client> [--tls <url>] [--visual]` | Run automated environment, TLS, Podman, and auth checks |
 | `devbox backup <client> [file.tar.gz]` | Archive profile configs (plus macOS named `src` volume) |
 | `devbox restore <client> <file.tar.gz>` | Restore a client backup on a new laptop |
@@ -135,7 +135,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | `<Space>dd` / `dn` / `dp` & `<Space>xx` / `xX` | Diagnostics float / next / prev & Trouble workspace/buffer drawer |
 | `<Space>su` / `sj` / `sn` / `sp` / `sa` / `sal` | Multicursor above/below/next/prev/all/align (`Esc` clears) |
 | `<Space>sw` (Visual) | Surround selection with `()`, `[]`, `{}`, quotes, or `<tag>` |
-| `<Space>ys` / `<Space>yf` | Pick YAML schema (GitLab/K8s/Compose/Ansible) / switch YAML filetype (`yaml`/`helm`/`ansible`) |
+| `<Space>ys` / `<Space>yf` / `<Space>yd` | Pick YAML schema (GitLab/Drone/K8s/Compose/Ansible) / switch YAML filetype / run `drone lint` |
 | `<Space>gg` | Floating `lazygit` inside Neovim (commit, pull, push, branch, rebase — GPG/SSH TTY safe) |
 | `<Space>gd` / `gh` / `gH` / `gq` | `diffview.nvim` side-by-side diff & 3-way merge view / file history / repo history / close |
 | `<Space>gb` / `gc` / `gs` | Telescope Git branches / commits / modified status |
@@ -152,7 +152,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | **Shell & Multiplexer** | `zsh`, `ezlo`, `starship`, `fzf`, `direnv`, `zoxide` | `tmux` 3.5a |
 | **Editor** | 9 baked LSPs (`terraform-ls`, `yaml-ls`, `helm_ls`, `bashls`, `dockerls`, `ansiblels`, `basedpyright`, `ruff`, `lua_ls`) + `shellcheck`, `shfmt` | `nvim` (pre-baked `lazy.nvim` + 16 Treesitter parsers; Mason disabled) |
 | **Files & Search** | `fd`, `rg`, `bat`, `eza` | `yazi` (`y` wrapper cds on exit) |
-| **Git & GitLab** | `git`, `delta`, `glab` | `lazygit`, `glab ci view` |
+| **Git, GitLab & CI/CD** | `git`, `delta`, `glab`, `harness`, `drone` (`drone lint`/`fmt`) | `lazygit`, `glab ci view`, `harness ... --ui` |
 | **Kubernetes & GitOps** | `kubectl` (`k`), `kubie` (`kc`/`kn`), `stern`, `helm`, `kustomize`, `argocd`, `flux` | `k9s` |
 | **AWS** | `aws` CLI v2, `granted` (`assume`), `session-manager-plugin` | — |
 | **Podman / OCI** | `podman` / `docker` (`podman-remote`), `skopeo` | `podman-tui` (`pt`), `dive` |

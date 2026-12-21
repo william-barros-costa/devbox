@@ -57,6 +57,10 @@ EOF
   fi
 fi
 
+if [ -d "${HOME}/.harness" ]; then
+  chmod 0700 "${HOME}/.harness" 2>/dev/null || true
+fi
+
 # 3. Link per-client tool state into profile state WITHOUT touching ~/.local/share/nvim
 mkdir -p "${HOME}/.local/state" "${HOME}/.config"
 if [ ! -L "${HOME}/.local/state/nvim" ]; then

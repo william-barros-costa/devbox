@@ -10,6 +10,8 @@ ARG USER_UID=1000
 ARG USER_GID=1000
 ARG CHAWAN_VERSION=0.5.4
 ARG NIM_VERSION=2.2.12
+ARG HARNESS_CLI_VERSION=3.16.0
+ARG DRONE_CLI_VERSION=1.9.0
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=en_US.UTF-8 \
@@ -67,7 +69,19 @@ RUN set -eux; \
     dpkg -i /tmp/ssm.deb; \
     rm -f /tmp/ssm.deb
 
-# 3. Chawan (cha) TUI web/docs browser + FiloSottile/passage (age-based password store)
+# 3. Official Harness CLI 3.0 + Drone CLI (multi-arch: amd64 & arm64)
+RUN set -eux; \
+    curl -fsSL "https://github.com/harness/cli/releases/download/v${HARNESS_CLI_VERSION}/harness-cli_${HARNESS_CLI_VERSION}_linux_${TARGETARCH}.deb" -o /tmp/harness-cli.deb; \
+    dpkg -i /tmp/harness-cli.deb; \
+    rm -f /tmp/harness-cli.deb; \
+    harness --version; \
+    curl -fsSL "https://github.com/harness/drone-cli/releases/download/v${DRONE_CLI_VERSION}/drone_linux_${TARGETARCH}.tar.gz" -o /tmp/drone.tar.gz; \
+    tar -xzf /tmp/drone.tar.gz -C /usr/local/bin drone; \
+    chmod 0755 /usr/local/bin/drone; \
+    rm -f /tmp/drone.tar.gz; \
+    drone --version
+
+# 4. Chawan (cha) TUI web/docs browser + FiloSottile/passage (age-based password store)
 RUN set -eux; \
     curl -fsSL "https://raw.githubusercontent.com/FiloSottile/passage/main/src/password-store.sh" -o /usr/local/bin/passage; \
     chmod 0755 /usr/local/bin/passage; \
@@ -149,6 +163,7 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          "/home/${USERNAME}/.kube" \
          "/home/${USERNAME}/.ssh" \
          "/home/${USERNAME}/.gnupg" \
+         "/home/${USERNAME}/.harness" \
          "/home/${USERNAME}/.config/tmux" \
          "/home/${USERNAME}/.config/zsh" \
          "/home/${USERNAME}/.config/ezlo/specs" \
@@ -166,7 +181,7 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          /etc/devbox/ca \
          /etc/devbox/profile-recipes \
          /usr/local/lib/devbox \
-    && chmod 0700 "/home/${USERNAME}/.ssh" "/home/${USERNAME}/.gnupg" \
+    && chmod 0700 "/home/${USERNAME}/.ssh" "/home/${USERNAME}/.gnupg" "/home/${USERNAME}/.harness" \
     && chown -R "${USER_UID}:${USER_GID}" "/home/${USERNAME}"
 
 # 9. Copy helper scripts and dotfiles

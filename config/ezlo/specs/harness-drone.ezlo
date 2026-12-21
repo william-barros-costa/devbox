@@ -1,0 +1,160 @@
+# Harness CLI 3.0 and Drone CI CLI completion specs & recipes
+
+type harness_profile
+  $ awk '/^profiles:/{in_p=1; next} in_p && /^[^ ]/{in_p=0} in_p && /^  [A-Za-z0-9._-]+:/{gsub(/^  |:.*$/,""); print}' "${HOME}/.harness/config.yaml" 2>/dev/null
+  cols profile
+  cache 5s
+
+type harness_noun
+  values pipeline execution execution_log repository pr service environment connector secret delegate template module noun
+
+type drone_repo
+  $ drone repo ls 2>/dev/null
+  cols repo
+  cache 2m
+
+cmd harness "Harness CLI 3.0 (unified platform CLI & TUI)"
+  effect read
+  opt --profile <profile> harness_profile "Named Harness profile" global
+  opt --org <org> "Organization identifier" global
+  opt --project <project> "Project identifier" global
+  opt -o --output <format> = table | json | yaml | csv | markdown "Output format" global
+  opt --ui "Open interactive terminal UI" global
+
+cmd harness auth "Manage Harness CLI authentication & profiles"
+  effect read
+
+cmd harness auth login "Authenticate with Harness (interactive wizard, SSO, or token)"
+  effect write
+  opt --sso "Authenticate via browser OAuth2 SSO"
+  opt --api-url <url> "Harness API URL"
+  opt --account <id> "Account identifier"
+
+cmd harness auth status "Show active profile and verify credentials"
+  effect read
+
+cmd harness auth profiles "List saved Harness profiles"
+  effect read
+
+cmd harness auth setscope "Set default org and project on active profile"
+  effect write
+
+cmd harness list "List Harness resources"
+  effect read
+  opt --limit <n> = 20 | 50 | 100 "Max rows"
+  opt --all "Fetch all pages"
+  arg <noun> harness_noun
+
+  recipe "Browse Harness pipelines in interactive TUI"
+    $ harness list pipeline --ui
+
+  recipe "Browse recent Harness pipeline executions in interactive TUI"
+    $ harness list execution --ui
+
+cmd harness get "Inspect a Harness resource"
+  effect read
+  arg <noun> harness_noun
+  arg [id]
+
+  recipe "Inspect a Harness execution log in interactive TUI"
+    $ harness get execution_log <execution_id> --ui
+
+cmd harness execute "Trigger a Harness pipeline or action"
+  effect remote
+  opt --follow "Stream live execution logs"
+  arg <noun> harness_noun
+  arg [id]
+
+  recipe "Run a Harness pipeline and follow live logs"
+    $ harness execute pipeline <pipeline_id> --follow
+
+cmd harness delete "Delete a Harness resource"
+  effect destroy
+  arg <noun> harness_noun
+  arg <id>
+
+cmd drone "Drone CI CLI (lint, format, exec, and server builds)"
+  effect read
+
+cmd drone lint "Validate a .drone.yml pipeline file locally"
+  effect read
+  opt --trusted "Allow trusted pipeline features during lint"
+  arg [file] file
+
+  recipe "Lint local .drone.yml pipeline file"
+    $ drone lint <file>
+    arg <file> file
+
+cmd drone fmt "Format a .drone.yml pipeline file"
+  effect write
+  opt --save "Save formatted output back to file"
+  arg [file] file
+
+  recipe "Format and save .drone.yml in place"
+    $ drone fmt --save <file>
+    arg <file> file
+
+cmd drone exec "Execute a Drone pipeline locally"
+  effect write
+  opt --pipeline <name> "Pipeline name to execute"
+  opt --trusted "Run in trusted mode"
+  arg [file] file
+
+cmd drone info "Show authenticated Drone user details"
+  effect read
+
+cmd drone repo "Manage Drone repositories"
+  effect read
+
+cmd drone repo ls "List Drone repositories"
+  effect read
+
+cmd drone build "Manage Drone builds"
+  effect read
+
+cmd drone build ls "List recent builds for a Drone repo"
+  effect read
+  arg <repo> drone_repo
+
+  recipe "List recent Drone builds for a repo"
+    $ drone build ls <repo>
+    arg <repo> drone_repo
+
+cmd drone build info "Show details for a Drone build"
+  effect read
+  arg <repo> drone_repo
+  arg <build>
+
+cmd drone build logs "View logs for a Drone build stage & step"
+  effect read
+  arg <repo> drone_repo
+  arg <build>
+  arg [stage]
+  arg [step]
+
+  recipe "View logs for a Drone build"
+    $ drone build logs <repo> <build> <stage> <step>
+    arg <repo> drone_repo
+
+cmd drone build promote "Promote a Drone build to a target environment"
+  effect remote
+  arg <repo> drone_repo
+  arg <build>
+  arg <target>
+
+cmd drone build kill "Force-kill a running Drone build"
+  effect destroy
+  arg <repo> drone_repo
+  arg <build>
+
+cmd drone secret "Manage Drone repository secrets"
+  effect read
+
+cmd drone secret ls "List secrets for a Drone repo"
+  effect read
+  arg <repo> drone_repo
+
+cmd drone secret rm "Delete a Drone repository secret"
+  effect destroy
+  opt --repository <repo> drone_repo "Repository"
+  opt --name <name> "Secret name"

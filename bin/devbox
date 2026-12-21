@@ -26,7 +26,7 @@ Profile & Lifecycle Commands:
   upgrade <client> [--image <ref>]  Pull remote image (if applicable) and recreate container cleanly
 
 Client Onboarding & Credential Setup:
-  setup <client> all                Guided setup wizard (git, ssh, gitlab, gpg, aws, jira)
+  setup <client> all                Guided setup wizard (git, ssh, gitlab, gpg, aws, jira, harness, drone)
   setup <client> git [--name "..."] [--email "..."]
                                     Configure client Git name & email
   setup <client> ssh [--from <privkey>] [--host <host>] [--name <id_ed25519>]
@@ -39,6 +39,10 @@ Client Onboarding & Credential Setup:
                                     Configure AWS SSO (--use-device-code) or static keys & default profile
   setup <client> jira [--auth basic|bearer]
                                     Save Jira token in profile env (0600) and run `jira init`
+  setup <client> harness [--sso] [--api-url <url>] [--account <id>] [--org <id>] [--project <id>] [--profile <name>]
+                                    Configure Harness CLI 3.0 (interactive TUI/SSO or token flags)
+  setup <client> drone [--server <url>]
+                                    Save DRONE_SERVER + DRONE_TOKEN in profile env (0600) and verify `drone info`
 
 Corporate & Portability Commands:
   doctor <client> [--tls <url>] [--visual]
@@ -238,6 +242,7 @@ cmd_profile_new() {
     "$pdir/kube" \
     "$pdir/ssh" \
     "$pdir/gnupg" \
+    "$pdir/harness" \
     "$pdir/glab-cli" \
     "$pdir/git" \
     "$pdir/ca" \
@@ -247,7 +252,7 @@ cmd_profile_new() {
     "$pdir/state/nvim" \
     "$pdir/state/jira" \
     "$pdir/state/granted"
-  chmod 0700 "$pdir/ssh" "$pdir/gnupg"
+  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness"
 
   cat >"$pdir/env" <<EOF
 # Client-specific environment for "$name" (loaded via podman --env-file & sourced by zsh)
@@ -379,11 +384,11 @@ cmd_up() {
 
   # Ensure subdirs exist (safe when upgrading profile layout)
   mkdir -p \
-    "$pdir/aws" "$pdir/kube" "$pdir/ssh" "$pdir/gnupg" "$pdir/glab-cli" "$pdir/git" \
+    "$pdir/aws" "$pdir/kube" "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/glab-cli" "$pdir/git" \
     "$pdir/ca" "$pdir/recipes" \
     "$pdir/state/ezlo" "$pdir/state/zsh" "$pdir/state/nvim" \
     "$pdir/state/jira" "$pdir/state/granted"
-  chmod 0700 "$pdir/ssh" "$pdir/gnupg"
+  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness"
   [ -f "$pdir/env" ] && chmod 0600 "$pdir/env"
 
   sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
@@ -412,6 +417,7 @@ cmd_up() {
     -v "$pdir/kube:/home/dev/.kube" \
     -v "$pdir/ssh:/home/dev/.ssh" \
     -v "$pdir/gnupg:/home/dev/.gnupg" \
+    -v "$pdir/harness:/home/dev/.harness" \
     -v "$pdir/glab-cli:/home/dev/.config/glab-cli" \
     -v "$pdir/git:/home/dev/.config/git/profile" \
     -v "$pdir/ca:/etc/devbox/ca:ro" \
@@ -912,34 +918,132 @@ setup_jira() {
   fi
 }
 
+setup_harness() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  use_sso="no"
+  api_url=""
+  account_id=""
+  org_id=""
+  project_id=""
+  h_profile=""
+  api_token=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --sso)       use_sso="yes" ;;
+      --api-url)   shift; api_url="${1:-}" ;;
+      --account)   shift; account_id="${1:-}" ;;
+      --org)       shift; org_id="${1:-}" ;;
+      --project)   shift; project_id="${1:-}" ;;
+      --profile)   shift; h_profile="${1:-}" ;;
+      --api-token) shift; api_token="${1:-}" ;;
+      *) die "unknown option for setup harness: $1" ;;
+    esac
+    shift
+  done
+
+  mkdir -p "$pdir/harness"
+  chmod 0700 "$pdir/harness"
+
+  if [ "$use_sso" = "yes" ]; then
+    set -- harness auth login --sso
+    [ -n "$h_profile" ]  && set -- "$@" --profile "$h_profile"
+    [ -n "$org_id" ]     && set -- "$@" --org "$org_id"
+    [ -n "$project_id" ] && set -- "$@" --project "$project_id"
+    podman exec -it --detach-keys="" "$cname" "$@"
+  elif [ -n "$api_url" ] || [ -n "$account_id" ] || [ -n "$api_token" ]; then
+    [ -n "$api_url" ]    || api_url="$(prompt_val "Harness API URL" "https://app.harness.io")"
+    [ -n "$account_id" ] || account_id="$(prompt_val "Harness Account ID" "")"
+    [ -n "$api_token" ]  || api_token="$(prompt_secret "Harness PAT / SAT API Token")"
+    [ -n "$api_token" ]  || die "Harness API token cannot be empty"
+    set -- harness auth login --api-url "$api_url" --api-token "$api_token"
+    [ -n "$account_id" ] && set -- "$@" --account "$account_id"
+    [ -n "$org_id" ]     && set -- "$@" --org "$org_id"
+    [ -n "$project_id" ] && set -- "$@" --project "$project_id"
+    [ -n "$h_profile" ]  && set -- "$@" --profile "$h_profile"
+    podman exec "$cname" "$@"
+  else
+    printf 'Launching Harness CLI interactive login wizard (supports PAT/SAT and SSO)...\n'
+    set -- harness auth login
+    [ -n "$h_profile" ]  && set -- "$@" --profile "$h_profile"
+    [ -n "$org_id" ]     && set -- "$@" --org "$org_id"
+    [ -n "$project_id" ] && set -- "$@" --project "$project_id"
+    podman exec -it --detach-keys="" "$cname" "$@"
+  fi
+
+  if [ -n "$h_profile" ]; then
+    set_env_var "$pdir/env" "HARNESS_PROFILE" "$h_profile"
+  fi
+  podman exec "$cname" harness auth status || true
+}
+
+setup_drone() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  d_server=""
+  d_token=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --server) shift; d_server="${1:-}" ;;
+      --token)  shift; d_token="${1:-}" ;;
+      *) die "unknown option for setup drone: $1" ;;
+    esac
+    shift
+  done
+
+  cur_server="$(read_env_var "$pdir/env" "DRONE_SERVER")"
+  [ -n "$d_server" ] || d_server="$(prompt_val "Drone server URL (e.g. https://drone.company.com)" "$cur_server")"
+  [ -n "$d_token" ]  || d_token="$(prompt_secret "Drone Personal Token")"
+  [ -n "$d_server" ] || die "DRONE_SERVER cannot be empty"
+  [ -n "$d_token" ]  || die "DRONE_TOKEN cannot be empty"
+
+  set_env_var "$pdir/env" "DRONE_SERVER" "$d_server"
+  set_env_var "$pdir/env" "DRONE_TOKEN" "$d_token"
+  printf 'Saved DRONE_SERVER and DRONE_TOKEN in %s/env (mode 0600, active immediately in new shells).\n' "$pdir"
+
+  podman exec -e "DRONE_SERVER=${d_server}" -e "DRONE_TOKEN=${d_token}" "$cname" drone info || true
+}
+
 cmd_setup() {
   need_podman
   name="${1:-}"
   validate_profile "$name"
   shift
   target="${1:-}"
-  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|jira|all> [options]"
+  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|jira|harness|drone|all> [options]"
   shift
 
   case "$target" in
-    git)    setup_git "$name" "$@" ;;
-    ssh)    setup_ssh "$name" "$@" ;;
-    gitlab) setup_gitlab "$name" "$@" ;;
-    gpg)    setup_gpg "$name" "$@" ;;
-    aws)    setup_aws "$name" "$@" ;;
-    jira)   setup_jira "$name" "$@" ;;
+    git)     setup_git "$name" "$@" ;;
+    ssh)     setup_ssh "$name" "$@" ;;
+    gitlab)  setup_gitlab "$name" "$@" ;;
+    gpg)     setup_gpg "$name" "$@" ;;
+    aws)     setup_aws "$name" "$@" ;;
+    jira)    setup_jira "$name" "$@" ;;
+    harness) setup_harness "$name" "$@" ;;
+    drone)   setup_drone "$name" "$@" ;;
     all)
       ensure_running "$name"
-      prompt_yes_no "1/6 Configure Git identity (name & email)?" "y" && setup_git "$name"
-      prompt_yes_no "2/6 Configure SSH key & container ssh-agent?" "y" && setup_ssh "$name"
-      prompt_yes_no "3/6 Configure GitLab CLI (PAT + upload SSH key)?" "y" && setup_gitlab "$name"
-      prompt_yes_no "4/6 Configure GPG key (commit signing + optional GitLab upload)?" "n" && setup_gpg "$name"
-      prompt_yes_no "5/6 Configure AWS SSO / profile?" "y" && setup_aws "$name"
-      prompt_yes_no "6/6 Configure Jira CLI?" "n" && setup_jira "$name"
+      prompt_yes_no "1/8 Configure Git identity (name & email)?" "y" && setup_git "$name"
+      prompt_yes_no "2/8 Configure SSH key & container ssh-agent?" "y" && setup_ssh "$name"
+      prompt_yes_no "3/8 Configure GitLab CLI (PAT + upload SSH key)?" "y" && setup_gitlab "$name"
+      prompt_yes_no "4/8 Configure GPG key (commit signing + optional GitLab upload)?" "n" && setup_gpg "$name"
+      prompt_yes_no "5/8 Configure AWS SSO / profile?" "y" && setup_aws "$name"
+      prompt_yes_no "6/8 Configure Jira CLI?" "n" && setup_jira "$name"
+      prompt_yes_no "7/8 Configure Harness CLI?" "n" && setup_harness "$name"
+      prompt_yes_no "8/8 Configure Drone CI CLI?" "n" && setup_drone "$name"
       printf '\nSetup complete! Run `devbox doctor %s` to verify.\n' "$name"
       ;;
     *)
-      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, jira, all)"
+      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, jira, harness, drone, all)"
       ;;
   esac
 }
@@ -1008,7 +1112,7 @@ cmd_restore() {
   [ -d "$tmpdir/profile" ] || die "invalid backup archive (missing profile/ directory)"
   mkdir -p "$PROFILES_ROOT"
   cp -R "$tmpdir/profile" "$pdir"
-  chmod 0700 "$pdir/ssh" "$pdir/gnupg" 2>/dev/null || true
+  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" 2>/dev/null || true
   [ -f "$pdir/env" ] && chmod 0600 "$pdir/env" 2>/dev/null || true
 
   if [ -f "$tmpdir/src-volume.tar" ]; then
