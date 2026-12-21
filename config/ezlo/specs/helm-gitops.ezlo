@@ -17,9 +17,30 @@ type helm_release(ns = opt.namespace)
   cols release
   cache 5s
 
+type helm_revision(release = arg.release, ns = opt.namespace)
+  $ helm history "$release" ${ns:+-n "$ns"} -o json 2>/dev/null | jq -r 'reverse[] | [.revision, .status, .chart, ((.description // "") | gsub("[\r\n\t]+"; " "))] | @tsv'
+  cols rev status chart desc
+  insert rev
+  show rev status chart desc
+  cache 10s
+
 type argocd_app
   $ argocd app list -o name 2>/dev/null
   cols app
+  cache 10s
+
+type flux_kustomization
+  $ flux get kustomizations --no-header 2>/dev/null | awk '{print $1 "\t" $3 "\t" $4}'
+  cols name suspended ready
+  insert name
+  show name suspended ready
+  cache 10s
+
+type flux_resource(kind = arg.kind)
+  $ flux get "${kind}s" --no-header 2>/dev/null | awk '{print $1 "\t" $3 "\t" $4}'
+  cols name suspended ready
+  insert name
+  show name suspended ready
   cache 10s
 
 cmd helm "Kubernetes package manager"
@@ -34,7 +55,7 @@ cmd helm list "List Helm releases"
 cmd helm template "Locally render chart templates"
   effect read
   opt -f --values <file...> path "Values YAML file"
-  arg <release>
+  arg <release> helm_release
   arg <chart> path
 
 cmd helm upgrade "Upgrade or install a Helm release"
@@ -70,7 +91,13 @@ cmd helm rollback "Roll back a release to a previous revision"
   effect remote
   opt --dry-run "Simulate rollback" dryrun
   arg <release> helm_release
-  arg [revision]
+  arg [revision] helm_revision
+
+  recipe "Roll back a Helm release to a previous revision"
+    $ helm rollback -n <namespace> <release> <revision>
+    arg <namespace> helm_namespace
+    arg <release> helm_release(ns = arg.namespace)
+    arg <revision> helm_revision(release = arg.release, ns = arg.namespace)
 
 cmd argocd "ArgoCD GitOps CLI"
   effect read
@@ -116,7 +143,8 @@ cmd flux reconcile "Reconcile a Flux resource immediately"
   effect remote
   opt --with-source "Also reconcile referenced source"
   arg <kind> = kustomization | helmrelease | source
-  arg <name>
+  arg <name> flux_resource
 
   recipe "Reconcile Flux kustomization with its Git source"
     $ flux reconcile kustomization <name> --with-source
+    arg <name> flux_kustomization

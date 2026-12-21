@@ -5,6 +5,16 @@ type aws_profile
   cols profile
   cache 5s
 
+type aws_sso_session
+  $ awk '/^\[sso-session /{gsub(/^\[sso-session |\]$/,""); print}' "${AWS_CONFIG_FILE:-$HOME/.aws/config}" 2>/dev/null
+  cols session
+  cache 10s
+
+type aws_account_id(profile = opt.profile | env.AWS_PROFILE)
+  $ aws ${profile:+--profile "$profile"} sts get-caller-identity --query Account --output text 2>/dev/null
+  cols account_id
+  cache 5m
+
 type aws_region
   values us-east-1 us-east-2 us-west-2 eu-west-1 eu-west-2 eu-central-1 ap-southeast-1 ap-northeast-1 sa-east-1
 
@@ -48,7 +58,7 @@ cmd aws sso "AWS IAM Identity Center (SSO)"
 cmd aws sso login "Authenticate via AWS SSO"
   effect read
   opt --use-device-code "Authenticate using device code (recommended in containers)"
-  opt --sso-session <session> "SSO session name"
+  opt --sso-session <session> aws_sso_session "SSO session name"
 
   recipe "AWS SSO login with device code (container-friendly)"
     $ aws sso login --profile <profile> --use-device-code
@@ -67,6 +77,7 @@ cmd aws eks update-kubeconfig "Write EKS cluster context into kubeconfig"
     arg <profile> aws_profile
     arg <region> aws_region
     arg <cluster> aws_eks_cluster(profile = arg.profile, region = arg.region)
+    arg <alias> = dev | staging | prod
 
 cmd aws ssm "AWS Systems Manager"
   effect read
@@ -93,21 +104,33 @@ cmd aws s3 cp "Copy files to or from S3"
   effect remote
   opt --recursive "Copy recursively"
   opt --dryrun "Display operations without running them" dryrun
-  arg <source>
-  arg <dest>
+  arg <source> path
+  arg <dest> aws_s3_bucket
+
+  recipe "Upload a local file to an S3 bucket"
+    $ aws s3 cp <source> <bucket> --profile <profile>
+    arg <profile> aws_profile
+    arg <source> path
+    arg <bucket> aws_s3_bucket(profile = arg.profile)
 
 cmd aws s3 sync "Sync directories and S3 prefixes"
   effect remote
   opt --delete "Delete destination files missing from source" effect destroy
   opt --dryrun "Display operations without running them" dryrun
-  arg <source>
-  arg <dest>
+  arg <source> dir
+  arg <dest> aws_s3_bucket
+
+  recipe "Dry-run sync of a local directory to an S3 bucket"
+    $ aws s3 sync --dryrun <source> <bucket> --profile <profile>
+    arg <profile> aws_profile
+    arg <source> dir
+    arg <bucket> aws_s3_bucket(profile = arg.profile)
 
 cmd aws s3 rm "Delete S3 objects"
   effect destroy
   opt --recursive "Delete all objects under prefix"
   opt --dryrun "Display operations without deleting" dryrun
-  arg <s3_uri>
+  arg <s3_uri> aws_s3_bucket
 
 cmd assume "Granted AWS profile switcher"
   effect read
@@ -119,3 +142,4 @@ recipe "Log Podman into an AWS ECR registry"
   $ aws ecr get-login-password --region <region> --profile <profile> | podman login --username AWS --password-stdin <account_id>.dkr.ecr.<region>.amazonaws.com
   arg <region> aws_region
   arg <profile> aws_profile
+  arg <account_id> aws_account_id(profile = arg.profile)

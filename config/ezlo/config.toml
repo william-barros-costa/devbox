@@ -11,8 +11,8 @@ dirs = [
 ]
 
 [generators]
-# Async background timeout; cold AWS/GitLab API fetches succeed cleanly and cache for minutes
-timeout = "3s"
+# Async background timeout; cold Harness/AWS/GitLab API fetches over VPN succeed cleanly and cache for minutes
+timeout = "8s"
 
 [complete]
 min_chars = 2

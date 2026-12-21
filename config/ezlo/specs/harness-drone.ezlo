@@ -1,24 +1,99 @@
-# Harness CLI 3.0 and Drone CI CLI completion specs & recipes
+# Harness CLI 3.0 and Drone CI CLI completion specs, dynamic types & navi-style recipes
 
 type harness_profile
-  $ awk '/^profiles:/{in_p=1; next} in_p && /^[^ ]/{in_p=0} in_p && /^  [A-Za-z0-9._-]+:/{gsub(/^  |:.*$/,""); print}' "${HOME}/.harness/config.yaml" 2>/dev/null
-  cols profile
+  $ harness auth profiles --format tsv --no-headers --columns profile,org_id,project_id 2>/dev/null
+  cols profile org project
+  insert profile
+  show profile org project
+  cache 10s
+
+type harness_org(profile = opt.profile | env.HARNESS_PROFILE)
+  $ harness ${profile:+--profile "$profile"} list organization --limit 100 --format tsv --no-headers --columns identifier,name 2>/dev/null
+  cols id name
+  insert id
+  show id name
+  cache 5m
+
+type harness_project(profile = opt.profile | env.HARNESS_PROFILE, org = opt.org)
+  $ harness ${profile:+--profile "$profile"} ${org:+--org "$org"} list project --limit 100 --format tsv --no-headers --columns identifier,name 2>/dev/null
+  cols id name
+  insert id
+  show id name
+  cache 5m
+
+type harness_pipeline(profile = opt.profile | env.HARNESS_PROFILE, org = opt.org, project = opt.project)
+  $ harness ${profile:+--profile "$profile"} ${org:+--org "$org"} ${project:+--project "$project"} list pipeline --limit 100 --format tsv --no-headers --columns identifier,name 2>/dev/null
+  cols id name
+  insert id
+  show id name
+  preview `harness ${profile:+--profile "$profile"} ${org:+--org "$org"} ${project:+--project "$project"} get pipeline:summary "$id" 2>&1 | head -n 35`
+  cache 1m
+
+type harness_execution(profile = opt.profile | env.HARNESS_PROFILE, org = opt.org, project = opt.project, pipe = arg.pipeline)
+  $ harness ${profile:+--profile "$profile"} ${org:+--org "$org"} ${project:+--project "$project"} list execution ${pipe:+"$pipe"} --limit 30 --format tsv --no-headers --columns "id,pipeline,Status:it.status,run_seq,started" 2>/dev/null
+  cols id pipeline status run started
+  insert id
+  show pipeline run status started id
+  preview `harness ${profile:+--profile "$profile"} ${org:+--org "$org"} ${project:+--project "$project"} get execution "$id" 2>&1 | head -n 35`
+  cache 10s
+
+type harness_execution_failed(profile = opt.profile | env.HARNESS_PROFILE, org = opt.org, project = opt.project)
+  $ harness ${profile:+--profile "$profile"} ${org:+--org "$org"} ${project:+--project "$project"} list execution --status Failed --limit 25 --format tsv --no-headers --columns "id,pipeline,run_seq,started" 2>/dev/null | awk -F'\t' 'NF>=2{print $2 "/" $1 "\t" $2 "\t" $3 "\t" $4}'
+  cols ref pipeline run started
+  insert ref
+  show pipeline run started ref
+  preview `harness ${profile:+--profile "$profile"} ${org:+--org "$org"} ${project:+--project "$project"} get execution "$ref" 2>&1 | head -n 35`
+  cache 10s
+
+type harness_execution_running(profile = opt.profile | env.HARNESS_PROFILE, org = opt.org, project = opt.project)
+  $ harness ${profile:+--profile "$profile"} ${org:+--org "$org"} ${project:+--project "$project"} list execution --status Running --limit 25 --format tsv --no-headers --columns "id,pipeline,run_seq,started" 2>/dev/null
+  cols id pipeline run started
+  insert id
+  show pipeline run started id
+  preview `harness ${profile:+--profile "$profile"} ${org:+--org "$org"} ${project:+--project "$project"} get execution "$id" 2>&1 | head -n 35`
   cache 5s
 
+type harness_log_key(profile = opt.profile | env.HARNESS_PROFILE, org = opt.org, project = opt.project, execution = arg.execution)
+  $ harness ${profile:+--profile "$profile"} ${org:+--org "$org"} ${project:+--project "$project"} list execution_log "$execution" --format tsv --no-headers --columns log_key,name,status 2>/dev/null
+  cols log_key name status
+  insert log_key
+  show name status log_key
+  cache 15s
+
 type harness_noun
-  values pipeline execution execution_log repository pr service environment connector secret delegate template module noun
+  values pipeline execution execution_log execution_step organization project repository pr service environment connector secret delegate template module noun
 
 type drone_repo
   $ drone repo ls 2>/dev/null
   cols repo
   cache 2m
 
+type drone_build(repo = arg.repo)
+  $ drone build ls --limit 25 --format '{{.Number}}\t{{.Status}}\t{{.Target}}\t{{.Event}}\t{{.Author}}' "$repo" 2>/dev/null
+  cols num status branch event author
+  insert num
+  show num status branch event author
+  preview `drone build info "$repo" "$num" 2>&1 | head -n 30`
+  cache 15s
+
+type drone_stage(repo = arg.repo, build = arg.build)
+  $ drone build info --format '{{range .Stages}}{{.Number}}\t{{.Name}}\t{{.Status}}{{"\n"}}{{end}}' "$repo" "$build" 2>/dev/null
+  cols num name status
+  insert num
+  show num name status
+  cache 30s
+
+type drone_secret(repo = opt.repository)
+  $ drone secret ls --format '{{.Name}}' "$repo" 2>/dev/null
+  cols name
+  cache 30s
+
 cmd harness "Harness CLI 3.0 (unified platform CLI & TUI)"
   effect read
   opt --profile <profile> harness_profile "Named Harness profile" global
-  opt --org <org> "Organization identifier" global
-  opt --project <project> "Project identifier" global
-  opt -o --output <format> = table | json | yaml | csv | markdown "Output format" global
+  opt --org <org> harness_org "Organization identifier" global
+  opt --project <project> harness_project "Project identifier" global
+  opt --format <format> = table | json | jsonl | csv | tsv | markdown "Output format" global
   opt --ui "Open interactive terminal UI" global
 
 cmd harness auth "Manage Harness CLI authentication & profiles"
@@ -39,39 +114,111 @@ cmd harness auth profiles "List saved Harness profiles"
 cmd harness auth setscope "Set default org and project on active profile"
   effect write
 
+  recipe "Set default Harness org and project on active profile"
+    $ harness auth setscope --org <org> --project <project>
+    arg <org> harness_org
+    arg <project> harness_project(org = arg.org)
+
 cmd harness list "List Harness resources"
   effect read
-  opt --limit <n> = 20 | 50 | 100 "Max rows"
+  opt --limit <n> = 10 | 25 | 50 | 100 "Max rows"
   opt --all "Fetch all pages"
   arg <noun> harness_noun
+
+cmd harness list pipeline "List Harness pipelines in the project"
+  effect read
 
   recipe "Browse Harness pipelines in interactive TUI"
     $ harness list pipeline --ui
 
+cmd harness list execution "List recent Harness pipeline executions"
+  effect read
+  opt --branch <branch> "Filter by branch"
+  opt --status <status> = Running | Failed | Success | Aborted | Paused | Queued "Filter by execution status"
+  arg [pipeline] harness_pipeline
+
   recipe "Browse recent Harness pipeline executions in interactive TUI"
     $ harness list execution --ui
+
+  recipe "Browse executions for a specific Harness pipeline (--ui)"
+    $ harness list execution <pipeline> --ui
+    arg <pipeline> harness_pipeline
+
+cmd harness list execution_log "List all log keys for a Harness pipeline execution"
+  effect read
+  arg <execution> harness_execution
+
+cmd harness list execution_step "List expanded steps for a Harness pipeline execution"
+  effect read
+  arg <execution> harness_execution
 
 cmd harness get "Inspect a Harness resource"
   effect read
   arg <noun> harness_noun
   arg [id]
 
-  recipe "Inspect a Harness execution log in interactive TUI"
-    $ harness get execution_log <execution_id> --ui
+cmd harness get pipeline "Fetch a Harness pipeline YAML definition"
+  effect read
+  arg <pipeline> harness_pipeline
 
-cmd harness execute "Trigger a Harness pipeline or action"
+cmd harness get execution "Inspect a Harness pipeline execution"
+  effect read
+  arg <execution> harness_execution
+
+cmd harness get execution_log "Fetch or stream logs for a Harness pipeline execution"
+  effect read
+  opt --follow "Stream logs live until execution finishes"
+  opt --logkey <logkey> harness_log_key "Show logs for a specific log key"
+  opt --stage <stage> "Filter to a specific stage"
+  opt --step <step> "Filter to a specific step (requires --stage)"
+  arg <execution> harness_execution
+
+  recipe "Pick a recent Harness execution and open its logs in interactive TUI"
+    $ harness get execution_log <execution> --ui
+    arg <execution> harness_execution
+
+  recipe "Pick a recent Harness execution and stream live logs (--follow)"
+    $ harness get execution_log <execution> --follow
+    arg <execution> harness_execution
+
+  recipe "Open logs for a specific Harness pipeline's execution (--ui)"
+    $ harness get execution_log <pipeline>/<execution> --ui
+    arg <pipeline> harness_pipeline
+    arg <execution> harness_execution(pipe = arg.pipeline)
+
+cmd harness execute "Trigger a Harness pipeline or execution action"
   effect remote
   opt --follow "Stream live execution logs"
   arg <noun> harness_noun
   arg [id]
 
+cmd harness execute pipeline "Trigger a Harness pipeline run"
+  effect remote
+  opt --follow "Stream live execution logs"
+  arg <pipeline> harness_pipeline
+
   recipe "Run a Harness pipeline and follow live logs"
-    $ harness execute pipeline <pipeline_id> --follow
+    $ harness execute pipeline <pipeline> --follow
+    arg <pipeline> harness_pipeline
 
 cmd harness delete "Delete a Harness resource"
   effect destroy
   arg <noun> harness_noun
   arg <id>
+
+recipe "Retry a failed Harness execution"
+  $ harness execute execution:retry <execution>
+  arg <execution> harness_execution_failed
+
+recipe "Abort a running Harness execution"
+  $ harness execute execution:abort <execution>
+  arg <execution> harness_execution_running
+
+recipe "Open logs of the absolute latest Harness execution in TUI (no picking)"
+  $ harness get execution_log "$(harness list execution --limit 1 --format tsv --no-headers --columns id)" --ui
+
+recipe "Stream logs of the absolute latest Harness execution (--follow)"
+  $ harness get execution_log "$(harness list execution --limit 1 --format tsv --no-headers --columns id)" --follow
 
 cmd drone "Drone CI CLI (lint, format, exec, and server builds)"
   effect read
@@ -123,29 +270,37 @@ cmd drone build ls "List recent builds for a Drone repo"
 cmd drone build info "Show details for a Drone build"
   effect read
   arg <repo> drone_repo
-  arg <build>
+  arg [build] drone_build
+
+  recipe "Inspect a Drone build"
+    $ drone build info <repo> <build>
+    arg <repo> drone_repo
+    arg <build> drone_build(repo = arg.repo)
 
 cmd drone build logs "View logs for a Drone build stage & step"
   effect read
   arg <repo> drone_repo
-  arg <build>
-  arg [stage]
-  arg [step]
+  arg <build> drone_build
+  arg [stage] drone_stage
+  arg [step] = 1 | 2 | 3 | 4 | 5
 
   recipe "View logs for a Drone build"
     $ drone build logs <repo> <build> <stage> <step>
     arg <repo> drone_repo
+    arg <build> drone_build(repo = arg.repo)
+    arg <stage> drone_stage(repo = arg.repo, build = arg.build)
+    arg <step> = 1 | 2 | 3 | 4 | 5
 
 cmd drone build promote "Promote a Drone build to a target environment"
   effect remote
   arg <repo> drone_repo
-  arg <build>
-  arg <target>
+  arg <build> drone_build
+  arg <target> = dev | staging | production
 
 cmd drone build kill "Force-kill a running Drone build"
   effect destroy
   arg <repo> drone_repo
-  arg <build>
+  arg <build> drone_build
 
 cmd drone secret "Manage Drone repository secrets"
   effect read
@@ -157,4 +312,4 @@ cmd drone secret ls "List secrets for a Drone repo"
 cmd drone secret rm "Delete a Drone repository secret"
   effect destroy
   opt --repository <repo> drone_repo "Repository"
-  opt --name <name> "Secret name"
+  opt --name <name> drone_secret "Secret name"

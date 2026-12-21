@@ -74,6 +74,21 @@ cmd podman rmi "Remove one or more images"
   opt -f --force "Force removal"
   arg <image...> podman_image
 
+cmd podman volume "Manage Podman volumes"
+  effect read
+
+cmd podman volume ls "List Podman volumes"
+  effect read
+
+cmd podman volume inspect "Inspect one or more Podman volumes"
+  effect read
+  arg <volume...> podman_volume
+
+cmd podman volume rm "Remove one or more Podman volumes"
+  effect destroy
+  opt -f --force "Force removal of volume"
+  arg <volume...> podman_volume
+
 cmd podman system "Manage Podman system state"
   effect read
 
@@ -92,3 +107,4 @@ cmd dive "Explore OCI image layers in TUI"
 
 recipe "Inspect a server's TLS certificate chain and issuer (check for corporate MITM CA)"
   $ openssl s_client -connect <host>:443 -servername <host> -showcerts </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates
+  arg <host> host
