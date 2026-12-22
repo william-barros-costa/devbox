@@ -32,7 +32,7 @@ return {
         dashboard.button("f", "󰈞  Find file", "<cmd>Telescope find_files<CR>"),
         dashboard.button("g", "󰊄  Live grep", "<cmd>Telescope live_grep<CR>"),
         dashboard.button("r", "󰋚  Recent files", "<cmd>Telescope oldfiles<CR>"),
-        dashboard.button("e", "󰙅  File explorer (Oil)", "<cmd>Oil<CR>"),
+        dashboard.button("e", "󰙅  File explorer (Yazi)", "<cmd>Yazi cwd<CR>"),
         dashboard.button("q", "󰅚  Quit", "<cmd>qa<CR>"),
       }
       alpha.setup(dashboard.opts)
@@ -246,11 +246,46 @@ return {
   },
 
   {
+    "mikavilpas/yazi.nvim",
+    dependencies = { "nvim-lua/plenary.nvim" },
+    event = "VeryLazy",
+    keys = {
+      { "-", mode = { "n", "v" }, "<cmd>Yazi<CR>", desc = "Open file popup at current file (Yazi)" },
+      {
+        "<leader>e",
+        function()
+          require("yazi").yazi({ change_neovim_cwd_on_close = true }, vim.fn.getcwd())
+        end,
+        desc = "Change Neovim directory (Yazi)",
+      },
+    },
+    opts = {
+      open_for_directories = false,
+      floating_window_scaling_factor = 0.9,
+      yazi_floating_window_border = "rounded",
+      keymaps = {
+        show_help = "<f1>",
+        open_file_in_horizontal_split = "<c-s>",
+        open_file_in_vertical_split = "<c-v>",
+        open_file_in_tab = "<c-t>",
+        grep_in_directory = "<c-f>",
+        cycle_open_buffers = "<tab>",
+        copy_relative_path_to_selected_files = "<c-y>",
+        send_to_quickfix_list = "<c-q>",
+        change_working_directory = "<c-w>",
+      },
+      integrations = {
+        grep_in_directory = "telescope",
+      },
+    },
+  },
+
+  {
     "stevearc/oil.nvim",
     dependencies = { "nvim-tree/nvim-web-devicons" },
+    cmd = "Oil",
     keys = {
-      { "-", "<cmd>Oil<CR>", desc = "Open parent directory (Oil)" },
-      { "<leader>e", "<cmd>Oil<CR>", desc = "File explorer (Oil)" },
+      { "<leader>E", "<cmd>Oil<CR>", desc = "File explorer (Oil)" },
     },
     opts = {
       view_options = { show_hidden = true },
