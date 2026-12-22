@@ -1,13 +1,38 @@
 #!/bin/sh
 # devbox-open — container BROWSER / xdg-open helper for OAuth/SSO & docs links.
-# Copies the URL to the host clipboard via OSC 52 and prints a single-line clickable OSC 8 link.
+# Copies the clean single-line URL to the host clipboard via OSC 52 and prints a non-wrapping OSC 8 link.
+# Usage:
+#   devbox-open <url>        Open/copy a URL (also called via xdg-open / $BROWSER)
+#   devbox-open --stdin      Clean wrapped/gremlin URL from stdin (used by tmux copy-mode `o`)
+#   devbox-open --last       Re-copy & re-print the last opened URL (if a TUI cleared the screen)
 
 set -eu
 
-url="${1:-}"
+LAST_FILE="/tmp/devbox-last-url"
+
+case "${1:-}" in
+  --stdin)
+    # Strip ANSI escapes, CR/LF, whitespace, and TUI box-drawing borders from wrapped selections
+    url="$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g; s/[│┃║┆┇┊┋]//g' | tr -d '\r\n\t ')"
+    ;;
+  --last)
+    [ -r "${LAST_FILE}" ] || exit 0
+    url="$(cat "${LAST_FILE}")"
+    ;;
+  "")
+    exit 0
+    ;;
+  *)
+    url="$(printf '%s' "$1" | tr -d '\r\n')"
+    ;;
+esac
+
 [ -n "$url" ] || exit 0
 
-# Copy URL to host clipboard via OSC 52 (write-only; safe with Kitty clipboard_control)
+# Persist last URL (0600) so `devbox-open --last` works even if a TUI redraws over the terminal
+( umask 077 && printf '%s\n' "$url" >"${LAST_FILE}" ) 2>/dev/null || true
+
+# Copy clean single-line URL to host clipboard via OSC 52 (write-only; safe with Kitty clipboard_control)
 if command -v base64 >/dev/null 2>&1; then
   b64="$(printf '%s' "$url" | base64 | tr -d '\n')"
   if [ -n "${TMUX:-}" ]; then

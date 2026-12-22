@@ -104,7 +104,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | `Ctrl-B h / j / k / l` | Resize `tmux` pane by 5 |
 | `Ctrl-B m` | Zoom / unzoom active `tmux` pane |
 | `Ctrl-B c` / `n` / `p` | New / next / previous window |
-| `Ctrl-B Esc` | Enter `vi` copy mode (`v` select, `y` yank to Kitty clipboard) |
+| `Ctrl-B Esc` | Enter `vi` copy mode (`v` select, `y` yank via OSC 52, `o` unwrap/clean multi-line URL & copy via `devbox-open`) |
 | `Ctrl-B d` | Detach (session keeps running) |
 | `Ctrl-Shift-V` | Paste from host clipboard into container/Neovim |
 | `Cmd-Click` (macOS) / `Ctrl-Shift-Click` (Linux) / `Ctrl-Shift-E` | Open URL / OSC 8 hyperlink in Kitty (mouse click or keyboard hints; works even with `tmux` mouse mode on) |
