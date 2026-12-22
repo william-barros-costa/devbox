@@ -21,9 +21,21 @@ cmd air "JetBrains Air CLI (AI license control plane & local agent proxy)"
 
 cmd air login "Authenticate with JetBrains Account / company Air license via OAuth"
   effect remote
+  opt --enterprise "Authenticate against JetBrains Central Server instead of JetBrains Account"
+  opt --clientId <id> "Service account OAuth client ID (requires --secret)"
+  opt --secret <secret> "Service account OAuth client secret (requires --clientId)"
 
-  recipe "Log in to JetBrains Air (opens clickable OAuth URL in Kitty)"
+  recipe "Log in to JetBrains Air via JetBrains Account"
     $ air login
+
+  recipe "Log in to JetBrains Air Enterprise (Central Server)"
+    $ air login --enterprise
+
+cmd air login export "Export current JetBrains Air session for another installation"
+  effect read
+
+cmd air login import "Import a JetBrains Air session exported from another installation"
+  effect write
 
 cmd air logout "Sign out of JetBrains Air CLI and clear stored tokens"
   effect write

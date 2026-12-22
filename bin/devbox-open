@@ -9,6 +9,7 @@
 set -eu
 
 LAST_FILE="/tmp/devbox-last-url"
+STATE_URL_FILE="${HOME}/.local/state/devbox/open-url"
 
 case "${1:-}" in
   --stdin)
@@ -29,8 +30,12 @@ esac
 
 [ -n "$url" ] || exit 0
 
-# Persist last URL (0600) so `devbox-open --last` works even if a TUI redraws over the terminal
+# Persist last URL (0600) both locally and in the host-mounted profile state dir
+# so `devbox setup <client> air` can auto-open it directly in the host browser.
 ( umask 077 && printf '%s\n' "$url" >"${LAST_FILE}" ) 2>/dev/null || true
+if [ -d "${HOME}/.local/state/devbox" ]; then
+  ( umask 077 && printf '%s\n' "$url" >"${STATE_URL_FILE}" ) 2>/dev/null || true
+fi
 
 # Copy clean single-line URL to host clipboard via OSC 52 (write-only; safe with Kitty clipboard_control)
 if command -v base64 >/dev/null 2>&1; then

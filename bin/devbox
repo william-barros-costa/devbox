@@ -43,8 +43,8 @@ Client Onboarding & Credential Setup:
                                     Configure Harness CLI 3.0 (interactive TUI/SSO or token flags)
   setup <client> drone [--server <url>]
                                     Save DRONE_SERVER + DRONE_TOKEN in profile env (0600) and verify `drone info`
-  setup <client> air [--no-junie] [--port <port>]
-                                    Authenticate JetBrains Air CLI via OAuth and connect Junie to your Air license
+  setup <client> air [--enterprise] [--import] [--no-junie] [--port <port>]
+                                    Authenticate JetBrains Air CLI (auto-opens host browser or imports session) and connect Junie
   setup <client> junie [--air] [--repo <bitbucket-url>] [--auth-token] [--sync] [--run-installer]
                                     Configure Junie CLI auth (Air or direct) and clone/sync company skills & extensions repo
 
@@ -1022,6 +1022,24 @@ setup_drone() {
   podman exec -e "DRONE_SERVER=${d_server}" -e "DRONE_TOKEN=${d_token}" "$cname" drone info || true
 }
 
+open_host_url() {
+  url="$1"
+  [ -n "$url" ] || return 0
+  if [ "$(uname -s)" = "Darwin" ]; then
+    printf '%s' "$url" | pbcopy 2>/dev/null || true
+    open "$url" >/dev/null 2>&1 || true
+  else
+    if command -v wl-copy >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+      printf '%s' "$url" | wl-copy 2>/dev/null || true
+    elif command -v xclip >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
+      printf '%s' "$url" | xclip -selection clipboard 2>/dev/null || true
+    fi
+    if command -v xdg-open >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+      xdg-open "$url" >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
 setup_air() {
   name="$1"
   shift
@@ -1030,11 +1048,15 @@ setup_air() {
   cname="$(container_name "$name")"
 
   connect_junie="yes"
+  enterprise="no"
+  want_import="no"
   proxy_port=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --no-junie) connect_junie="no" ;;
-      --port)     shift; proxy_port="${1:-}" ;;
+      --no-junie)   connect_junie="no" ;;
+      --enterprise) enterprise="yes" ;;
+      --import)     want_import="yes" ;;
+      --port)       shift; proxy_port="${1:-}" ;;
       *) die "unknown option for setup air: $1" ;;
     esac
     shift
@@ -1048,16 +1070,56 @@ setup_air() {
     podman exec "$cname" air config set port "$proxy_port" >/dev/null 2>&1 || true
   fi
 
-  printf 'Starting JetBrains Air CLI OAuth login for "%s"...\n' "$name"
-  printf 'Tip: Ctrl+Shift+Click the printed URL in Kitty (or paste from clipboard) to complete sign-in.\n'
-  if [ -t 0 ] && [ -t 1 ]; then
-    podman exec -it --detach-keys="" \
-      -e "BROWSER=/usr/local/bin/devbox-open" \
-      -e "TERM=${TERM:-xterm-kitty}" \
-      -e "COLORTERM=truecolor" \
-      "$cname" air login
+  if [ "$want_import" = "yes" ]; then
+    air_session="$(prompt_secret "Paste session token from 'air login export'")"
+    [ -n "$air_session" ] || die "Air session export value cannot be empty"
+    printf '%s\n' "$air_session" | podman exec -i "$cname" air login import
   else
-    podman exec -e "BROWSER=/usr/local/bin/devbox-open" "$cname" air login
+    # Clear previous URL markers so the host auto-opener only opens the fresh OAuth URL
+    rm -f "$pdir/state/open-url"
+    podman exec "$cname" rm -f /tmp/devbox-last-url >/dev/null 2>&1 || true
+
+    printf 'Starting JetBrains Air CLI OAuth login for "%s"...\n' "$name"
+    printf 'Your host browser will open automatically (and the exact URL is copied to your clipboard).\n'
+
+    # Watch for devbox-open writing the clean single-line OAuth URL and open it directly on the host
+    (
+      i=0
+      while [ "$i" -lt 60 ]; do
+        url=""
+        if [ -s "$pdir/state/open-url" ]; then
+          url="$(cat "$pdir/state/open-url" 2>/dev/null | tr -d '\r\n')"
+        else
+          url="$(podman exec "$cname" cat /tmp/devbox-last-url 2>/dev/null | tr -d '\r\n' || true)"
+        fi
+        if [ -n "$url" ]; then
+          open_host_url "$url"
+          break
+        fi
+        sleep 1
+        i=$((i + 1))
+      done
+    ) &
+    watcher_pid=$!
+
+    set -- air login
+    [ "$enterprise" = "yes" ] && set -- "$@" --enterprise
+
+    rc=0
+    if [ -t 0 ] && [ -t 1 ]; then
+      podman exec -it --detach-keys="" \
+        -e "BROWSER=/usr/local/bin/devbox-open" \
+        -e "TERM=${TERM:-xterm-kitty}" \
+        -e "COLORTERM=truecolor" \
+        "$cname" "$@" || rc=$?
+    else
+      podman exec -e "BROWSER=/usr/local/bin/devbox-open" "$cname" "$@" || rc=$?
+    fi
+
+    kill "$watcher_pid" 2>/dev/null || true
+    wait "$watcher_pid" 2>/dev/null || true
+    rm -f "$pdir/state/open-url"
+    [ "$rc" -eq 0 ] || return "$rc"
   fi
 
   if [ "$connect_junie" = "yes" ]; then
