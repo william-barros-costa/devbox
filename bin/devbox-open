@@ -1,6 +1,6 @@
 #!/bin/sh
-# devbox-open — container BROWSER helper for OAuth/SSO & docs links.
-# Prints a clickable OSC 8 hyperlink (supported by Kitty & tmux) and copies the URL via OSC 52.
+# devbox-open — container BROWSER / xdg-open helper for OAuth/SSO & docs links.
+# Copies the URL to the host clipboard via OSC 52 and prints a single-line clickable OSC 8 link.
 
 set -eu
 
@@ -17,5 +17,10 @@ if command -v base64 >/dev/null 2>&1; then
   fi
 fi
 
-# Print clickable OSC 8 hyperlink (BEL terminator works cleanly across Kitty + tmux)
-printf '\n\033]8;;%s\007%s\033]8;;\007  (Ctrl+Shift+Click in Kitty to open; copied to clipboard)\n\n' "$url" "$url"
+# Print a short, non-wrapping OSC 8 hyperlink directly to /dev/tty (many CLIs silence xdg-open stdout)
+msg="$(printf '\n  \033]8;;%s\007[Open URL in browser]\033]8;;\007  (Ctrl+Shift+Click or Ctrl+Shift+E in Kitty; full URL copied to clipboard)\n  %s\n\n' "$url" "$url")"
+if [ -w /dev/tty ]; then
+  printf '%s' "$msg" >/dev/tty 2>/dev/null || printf '%s' "$msg"
+else
+  printf '%s' "$msg"
+fi

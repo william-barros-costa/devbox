@@ -107,7 +107,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | `Ctrl-B Esc` | Enter `vi` copy mode (`v` select, `y` yank to Kitty clipboard) |
 | `Ctrl-B d` | Detach (session keeps running) |
 | `Ctrl-Shift-V` | Paste from host clipboard into container/Neovim |
-| `Ctrl-Shift-Click` | Open URL / OSC 8 hyperlink in Kitty (even with `tmux` mouse mode on) |
+| `Ctrl-Shift-Click` / `Ctrl-Shift-E` | Open URL / OSC 8 hyperlink in Kitty (mouse click or keyboard hints; works even with `tmux` mouse mode on) |
 
 ### Zsh & `ezlo`
 | Key | Action |

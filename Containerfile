@@ -222,6 +222,9 @@ USER root
 
 # 11. Copy helper scripts and dotfiles
 COPY --chmod=0755 bin/devbox-open /usr/local/bin/devbox-open
+RUN ln -sf /usr/local/bin/devbox-open /usr/local/bin/xdg-open \
+    && ln -sf /usr/local/bin/devbox-open /usr/local/bin/sensible-browser \
+    && ln -sf /usr/local/bin/devbox-open /usr/local/bin/x-www-browser
 COPY --chmod=0755 bin/junie-sync /usr/local/bin/junie-sync
 COPY --chmod=0755 scripts/entrypoint.sh /usr/local/lib/devbox/entrypoint.sh
 COPY --chmod=0755 scripts/doctor.sh /usr/local/lib/devbox/doctor.sh
