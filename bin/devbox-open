@@ -43,9 +43,9 @@ if command -v base64 >/dev/null 2>&1; then
 fi
 
 # Print a short, non-wrapping OSC 8 hyperlink directly to /dev/tty (many CLIs silence xdg-open stdout)
-msg="$(printf '\n  \033]8;;%s\007[Open URL in browser]\033]8;;\007  (Cmd+Click on macOS, Ctrl+Shift+Click on Linux, or Ctrl+Shift+E; copied to clipboard)\n  %s\n\n' "$url" "$url")"
+msg="$(printf '\n  \033]8;;%s\007[Open URL in browser]\033]8;;\007  (Cmd+Click on macOS, Ctrl+Shift+Click on Linux, or Ctrl+Shift+E; copied to clipboard)\n  %s' "$url" "$url")"
 if [ -w /dev/tty ]; then
-  printf '%s' "$msg" >/dev/tty 2>/dev/null || printf '%s' "$msg"
+  printf '%s\n\n' "$msg" >/dev/tty 2>/dev/null || printf '%s\n\n' "$msg"
 else
-  printf '%s' "$msg"
+  printf '%s\n\n' "$msg"
 fi
