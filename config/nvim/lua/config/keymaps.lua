@@ -73,19 +73,25 @@ local function surround_selection()
 end
 map("v", "<leader>sw", surround_selection, { desc = "Surround visual selection" })
 
--- Replace visually selected text across file (escapes regex metacharacters, slashes & gremlins via \V)
+-- Replace visually selected text across file (escapes regex metacharacters, slashes & UTF-8 via \V)
 map("x", "<leader>r", function()
-  local saved_reg = vim.fn.getreg("v")
-  local saved_type = vim.fn.getregtype("v")
-  vim.cmd('noau normal! "vy')
-  local selected = vim.fn.getreg("v")
-  vim.fn.setreg("v", saved_reg, saved_type)
+  local m = vim.fn.mode()
+  if m ~= "v" and m ~= "V" and m ~= "\22" then
+    m = "v"
+  end
+  local lines = vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = m })
+  local selected = table.concat(lines, "\n")
   if selected == "" then
     return
   end
   local escaped = vim.fn.escape(selected, [[/\]]):gsub("\r", [[\r]]):gsub("\n", [[\n]])
+  local esc = vim.api.nvim_replace_termcodes("<Esc>", true, false, true)
   local left2 = vim.api.nvim_replace_termcodes("<Left><Left>", true, false, true)
-  vim.api.nvim_feedkeys(":%s/\\V" .. escaped .. "//g" .. left2, "ni", false)
+  vim.schedule(function()
+    vim.api.nvim_feedkeys(esc, "nx", false)
+    vim.api.nvim_feedkeys(":%s/\\V" .. escaped .. "//g", "n", true)
+    vim.api.nvim_feedkeys(left2, "n", false)
+  end)
 end, { desc = "Replace selected text globally" })
 
 -- Floating lazygit popup (Telescope-style rounded window; real PTY for GPG/SSH prompts)
