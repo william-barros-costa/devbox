@@ -1022,6 +1022,147 @@ setup_drone() {
   podman exec -e "DRONE_SERVER=${d_server}" -e "DRONE_TOKEN=${d_token}" "$cname" drone info || true
 }
 
+start_macos_oauth_bridge() {
+  cname="$1"
+  url="$2"
+  pidfile="$3"
+  [ "$(uname -s)" = "Darwin" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+
+  # Extract localhost/127.0.0.1 callback port from redirect_uri (handles %3A and raw :)
+  cb_port="$(python3 -c '
+import re, sys, urllib.parse
+u = urllib.parse.unquote(sys.argv[1])
+m = re.search(r"https?://(?:127\.0\.0\.1|localhost):(\d+)", u)
+if not m:
+    m = re.search(r"(?:127\.0\.0\.1|localhost):(\d+)", u)
+print(m.group(1) if m else "")
+' "$url" 2>/dev/null || true)"
+  [ -n "$cb_port" ] || return 0
+
+  # Case 1: Host 127.0.0.1:<cb_port> is free (port not published by Podman, e.g. ephemeral port).
+  # Relay the browser callback from macOS host into the container loopback via podman exec curl.
+  # Case 2: Host 127.0.0.1:<cb_port> is in use (published by Podman -p 127.0.0.1:19515:19515).
+  # Start a container-side TCP bridge from <container-eth0>:<cb_port> -> 127.0.0.1:<cb_port>
+  # in case the CLI only bound container loopback 127.0.0.1 instead of 0.0.0.0.
+  if python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    s.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+' "$cb_port" 2>/dev/null; then
+    python3 - "$cname" "$cb_port" <<'PY' >/dev/null 2>&1 &
+import http.server, subprocess, sys
+
+cname, port = sys.argv[1], int(sys.argv[2])
+done = False
+
+class Relay(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        global done
+        if self.path == "/favicon.ico":
+            self.send_response(404)
+            self.end_headers()
+            return
+        target = f"http://127.0.0.1:{port}{self.path}"
+        res = subprocess.run(
+            ["podman", "exec", cname, "curl", "-sS", "--max-time", "10", "-w", "\n%{http_code}", target],
+            capture_output=True,
+        )
+        raw = res.stdout
+        if b"\n" in raw:
+            body, code_b = raw.rsplit(b"\n", 1)
+            code = int(code_b) if code_b.isdigit() else 200
+        else:
+            body, code = raw or b"OAuth callback forwarded to devbox.", 200
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        done = True
+    def log_message(self, *args):
+        pass
+
+srv = http.server.HTTPServer(("127.0.0.1", port), Relay)
+srv.timeout = 180
+for _ in range(5):
+    srv.handle_request()
+    if done:
+        break
+srv.server_close()
+PY
+    printf '%s\n' "$!" >"$pidfile"
+  else
+    podman exec -i "$cname" python3 - "$cb_port" "devbox-air-bridge" <<'PY' >/dev/null 2>&1 &
+import socket, sys, threading
+
+port = int(sys.argv[1])
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.connect(("1.1.1.1", 80))
+    bind_ip = s.getsockname()[0]
+except Exception:
+    bind_ip = "127.0.0.1"
+finally:
+    s.close()
+
+if bind_ip.startswith("127."):
+    sys.exit(0)
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    srv.bind((bind_ip, port))
+except OSError:
+    sys.exit(0)
+srv.listen(8)
+srv.settimeout(180)
+
+def pipe(a, b):
+    try:
+        while True:
+            data = a.recv(65536)
+            if not data:
+                break
+            b.sendall(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            b.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+def handle(client):
+    try:
+        upstream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    except OSError:
+        client.close()
+        return
+    t1 = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
+    t2 = threading.Thread(target=pipe, args=(upstream, client), daemon=True)
+    t1.start(); t2.start()
+    t1.join(); t2.join()
+    client.close(); upstream.close()
+
+try:
+    for _ in range(8):
+        c, _ = srv.accept()
+        threading.Thread(target=handle, args=(c,), daemon=True).start()
+except OSError:
+    pass
+finally:
+    srv.close()
+PY
+    printf '%s\n' "$!" >"$pidfile"
+  fi
+}
+
 open_host_url() {
   url="$1"
   [ -n "$url" ] || return 0
@@ -1076,13 +1217,14 @@ setup_air() {
     printf '%s\n' "$air_session" | podman exec -i "$cname" air login import
   else
     # Clear previous URL markers so the host auto-opener only opens the fresh OAuth URL
-    rm -f "$pdir/state/open-url"
+    bridge_pidfile="$pdir/state/air-bridge.pid"
+    rm -f "$pdir/state/open-url" "$bridge_pidfile"
     podman exec "$cname" rm -f /tmp/devbox-last-url >/dev/null 2>&1 || true
 
     printf 'Starting JetBrains Air CLI OAuth login for "%s"...\n' "$name"
     printf 'Your host browser will open automatically (and the exact URL is copied to your clipboard).\n'
 
-    # Watch for devbox-open writing the clean single-line OAuth URL and open it directly on the host
+    # Watch for devbox-open writing the clean single-line OAuth URL, bridge callback on macOS, and open on host
     (
       i=0
       while [ "$i" -lt 60 ]; do
@@ -1093,6 +1235,8 @@ setup_air() {
           url="$(podman exec "$cname" cat /tmp/devbox-last-url 2>/dev/null | tr -d '\r\n' || true)"
         fi
         if [ -n "$url" ]; then
+          start_macos_oauth_bridge "$cname" "$url" "$bridge_pidfile"
+          sleep 1
           open_host_url "$url"
           break
         fi
@@ -1118,6 +1262,12 @@ setup_air() {
 
     kill "$watcher_pid" 2>/dev/null || true
     wait "$watcher_pid" 2>/dev/null || true
+    if [ -f "$bridge_pidfile" ]; then
+      bpid="$(cat "$bridge_pidfile" 2>/dev/null || true)"
+      [ -n "$bpid" ] && kill "$bpid" 2>/dev/null || true
+      rm -f "$bridge_pidfile"
+    fi
+    podman exec "$cname" pkill -f "devbox-air-bridge" >/dev/null 2>&1 || true
     rm -f "$pdir/state/open-url"
     [ "$rc" -eq 0 ] || return "$rc"
   fi
