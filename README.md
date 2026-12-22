@@ -141,7 +141,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | `<Space>gb` / `gc` / `gs` | Telescope Git branches / commits / modified status |
 | `<Space>cn` / `cp` / `co` / `ct` / `cb` | Merge conflict next / prev / choose ours / theirs / base (inside Diffview) |
 | `<Space>hn` / `hp` / `hs` / `hr` / `hb` | Git next/prev hunk, stage, reset, blame (`gitsigns`) |
-| `<Space>jj` / `jf` / `jr` | Floating Junie AI (`Ctrl-q` hides keeping session alive) / send current `@file` / branch `--review` |
+| `<Space>jj` / `jf` / `jb` / `jr` | Toggle Junie `tmux` side-pane (`Ctrl-h`/`l` between code & Junie) / send focused `@file` (or Visual `@file:lines`) / send all open `@buffers` / branch `--review` |
 | `<Space>w` / `<Space>qq` / `<Space>qj` | Save (also auto-saves on `InsertLeave`) / quit window / replay `@q` macro |
 
 ---
@@ -160,7 +160,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | **IaC & Config Mgmt** | `tenv` (`tofu` pre-seeded / `terraform` / `terragrunt`), `tflint`, `ansible`, `ansible-lint` | `tftui` |
 | **Secrets & Auth** | `sops`, `age`, `vault`, `op` (1Password), `passage` | — |
 | **HTTP / API & Data** | `xh`, `hurl`, `grpcurl`, `jq`, `yq` | `posting` |
-| **AI Coding Agent** | `air` (JetBrains Air CLI license proxy), `junie` (JetBrains Junie CLI), `junie-sync` (Bitbucket skills/extensions sync) | `junie` TUI + Neovim `<Space>jj` float (routed via Air when configured) |
+| **AI Coding Agent** | `air` (JetBrains Air CLI license proxy), `junie` (JetBrains Junie CLI), `junie-sync` (Bitbucket skills/extensions sync) | `junie` TUI in persistent `tmux` side-pane (`<Space>jj` / `jf` / `jb`, real-time buffer reload) |
 | **Comms, Tickets & Docs** | `himalaya`, `jira`, `glow`, `tldr` (offline cache) | `aerc`, `iamb`, `cha` (Chawan) |
 
 ---

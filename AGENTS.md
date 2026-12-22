@@ -24,7 +24,7 @@ This repository builds a portable, terminal-only DevOps workstation (`devbox`) p
   - Visual mode `<Esc>` must always clear multicursors (if active) AND return `<Esc>` to exit Visual mode.
   - Visual mode `<Space>r` reads the selection via `vim.fn.getregion`, opens a `vim.ui.input` prompt (`Replace "<selection>" with: `), escapes pattern (`\V`) and replacement (`/\ & ~`), runs `:%s`, and clears `nohlsearch`.
   - YAML: `Chart.yaml`-aware Helm vs YAML detection, `<Space>ys` interactive YAML schema picker (GitLab CI, Drone CI, K8s, Compose, Ansible, etc.), `<Space>yf` filetype toggle, automatic + `<Space>yd` `drone lint` diagnostics.
-  - Git & AI floats: `<Space>gg` floating `lazygit`, `<Space>gd`/`gh`/`gH`/`gq` Diffview (merge conflicts on `<Space>cn/cp/co/ct/cb/ca`), `<Space>jj` persistent floating `junie` (`Ctrl-q` hides), `<Space>jf` send `@file`, `<Space>jr` `junie --review`.
+  - Git & AI: `<Space>gg` floating `lazygit`, `<Space>gd`/`gh`/`gH`/`gq` Diffview (merge conflicts on `<Space>cn/cp/co/ct/cb/ca`), `<Space>jj` persistent right-side `tmux` Junie pane (hides to `junie-bg` keeping session alive, `Ctrl-h/l` navigation, real-time `libuv` auto-reload on disk edits), `<Space>jf` send `@file` (Visual: `@file:lines`), `<Space>jb` send all open `@buffers`, `<Space>jr` `junie --review`.
 
 ## Current State & Next Planned Feature
 - **Repo state:** All 5 phases plus Harness CLI 3.0, Drone CLI + linter, JetBrains Air CLI (with headless per-client D-Bus + GNOME Keyring Secret Service) + Junie CLI + `junie-sync` (Bitbucket skills/extensions), full dynamic `ezlo` audit, CI `GITHUB_TOKEN` secret mount, `yazi.nvim`, dashboard `0-9` recent files, Visual `<Esc>` fix, and Visual `<Space>r` replace are complete.

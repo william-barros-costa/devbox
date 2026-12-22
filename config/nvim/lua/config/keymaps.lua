@@ -146,8 +146,100 @@ end
 
 map("n", "<leader>gg", open_floating_lazygit, { desc = "Git UI (floating lazygit)" })
 
--- Persistent toggleable floating Junie CLI window (Telescope-style frame; preserves session when hidden)
-local junie_state = { buf = nil, win = nil, job = nil }
+-- Persistent Junie CLI integration: native tmux right-side pane (with float fallback outside tmux)
+local junie_float = { buf = nil, win = nil, job = nil }
+
+local function tmux_run(args)
+  local res = vim.system(vim.list_extend({ "tmux" }, args), { text = true }):wait()
+  if res.code ~= 0 then
+    return nil
+  end
+  return (res.stdout or ""):gsub("%s+$", "")
+end
+
+local function find_junie_pane()
+  local out = tmux_run({ "list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{@devbox_junie}\t#{pane_dead}" })
+  if not out or out == "" then
+    return nil
+  end
+  for line in out:gmatch("[^\r\n]+") do
+    local pid, wid, tag, dead = line:match("^([^\t]+)\t([^\t]+)\t([^\t]*)\t([^\t]*)$")
+    if tag == "1" and dead ~= "1" then
+      return { pane_id = pid, window_id = wid }
+    end
+  end
+  return nil
+end
+
+local function spawn_junie_pane(cmd)
+  local cwd = vim.fn.getcwd()
+  local pid = tmux_run({ "split-window", "-h", "-l", "40%", "-c", cwd, "-P", "-F", "#{pane_id}", cmd or "junie" })
+  if pid and pid ~= "" and (not cmd or cmd == "junie") then
+    tmux_run({ "set-option", "-p", "-t", pid, "@devbox_junie", "1" })
+  end
+  return pid
+end
+
+local function ensure_junie_pane()
+  local cur_win = tmux_run({ "display-message", "-p", "#{window_id}" })
+  local existing = find_junie_pane()
+  if existing then
+    if existing.window_id ~= cur_win then
+      tmux_run({ "join-pane", "-h", "-l", "40%", "-s", existing.pane_id })
+    end
+    tmux_run({ "select-pane", "-t", existing.pane_id })
+    return existing.pane_id, false
+  end
+  local pid = spawn_junie_pane("junie")
+  return pid, true
+end
+
+local function send_to_junie_pane(pane_id, text, cold_start)
+  if not pane_id or pane_id == "" then
+    return
+  end
+  if not cold_start then
+    vim.defer_fn(function()
+      tmux_run({ "send-keys", "-t", pane_id, "-l", "--", text })
+    end, 80)
+    return
+  end
+
+  -- Poll capture-pane until Junie finishes rendering its initial TUI prompt (settled for 600ms, max 4.5s)
+  local uv = vim.uv or vim.loop
+  local timer = uv.new_timer()
+  local last_snap = ""
+  local stable_ticks = 0
+  local elapsed = 0
+  local sent = false
+
+  local function finish()
+    if sent then
+      return
+    end
+    sent = true
+    if timer then
+      pcall(function() timer:stop(); timer:close() end)
+      timer = nil
+    end
+    tmux_run({ "send-keys", "-t", pane_id, "-l", "--", text })
+  end
+
+  timer:start(300, 300, vim.schedule_wrap(function()
+    elapsed = elapsed + 300
+    local snap = tmux_run({ "capture-pane", "-p", "-t", pane_id }) or ""
+    local non_empty = snap:gsub("%s+", "") ~= ""
+    if non_empty and snap == last_snap then
+      stable_ticks = stable_ticks + 1
+    else
+      stable_ticks = 0
+      last_snap = snap
+    end
+    if stable_ticks >= 2 or elapsed >= 4500 then
+      finish()
+    end
+  end))
+end
 
 local function junie_float_opts(title)
   local width = math.floor(vim.o.columns * 0.92)
@@ -165,55 +257,138 @@ local function junie_float_opts(title)
   }
 end
 
-local function toggle_junie()
-  if junie_state.win and vim.api.nvim_win_is_valid(junie_state.win) then
-    vim.api.nvim_win_close(junie_state.win, true)
-    junie_state.win = nil
+local function toggle_junie_float()
+  if junie_float.win and vim.api.nvim_win_is_valid(junie_float.win) then
+    vim.api.nvim_win_close(junie_float.win, true)
+    junie_float.win = nil
     vim.cmd("checktime")
-    return
+    return false
   end
-
-  if not (junie_state.buf and vim.api.nvim_buf_is_valid(junie_state.buf)) then
-    junie_state.buf = vim.api.nvim_create_buf(false, true)
-    junie_state.win = vim.api.nvim_open_win(junie_state.buf, true, junie_float_opts())
-    junie_state.job = vim.fn.termopen("junie", {
+  local cold = false
+  if not (junie_float.buf and vim.api.nvim_buf_is_valid(junie_float.buf)) then
+    cold = true
+    junie_float.buf = vim.api.nvim_create_buf(false, true)
+    junie_float.win = vim.api.nvim_open_win(junie_float.buf, true, junie_float_opts())
+    junie_float.job = vim.fn.termopen("junie", {
       on_exit = function()
-        if junie_state.win and vim.api.nvim_win_is_valid(junie_state.win) then
-          vim.api.nvim_win_close(junie_state.win, true)
+        if junie_float.win and vim.api.nvim_win_is_valid(junie_float.win) then
+          vim.api.nvim_win_close(junie_float.win, true)
         end
-        if junie_state.buf and vim.api.nvim_buf_is_valid(junie_state.buf) then
-          vim.api.nvim_buf_delete(junie_state.buf, { force = true })
+        if junie_float.buf and vim.api.nvim_buf_is_valid(junie_float.buf) then
+          vim.api.nvim_buf_delete(junie_float.buf, { force = true })
         end
-        junie_state = { buf = nil, win = nil, job = nil }
+        junie_float = { buf = nil, win = nil, job = nil }
         vim.cmd("checktime")
       end,
     })
-    -- Ctrl-q hides the Junie float without killing your active session
     vim.keymap.set("t", "<C-q>", function()
       vim.cmd("stopinsert")
-      toggle_junie()
-    end, { buffer = junie_state.buf, desc = "Hide Junie window (keep session alive)" })
+      toggle_junie_float()
+    end, { buffer = junie_float.buf, desc = "Hide Junie window (keep session alive)" })
   else
-    junie_state.win = vim.api.nvim_open_win(junie_state.buf, true, junie_float_opts())
+    junie_float.win = vim.api.nvim_open_win(junie_float.buf, true, junie_float_opts())
   end
   vim.cmd("startinsert")
+  return cold
 end
 
-local function send_file_to_junie()
+local function toggle_junie()
+  if not vim.env.TMUX then
+    toggle_junie_float()
+    return
+  end
+  local cur_win = tmux_run({ "display-message", "-p", "#{window_id}" })
+  local existing = find_junie_pane()
+  if existing and existing.window_id == cur_win then
+    -- Hide Junie into a detached tmux background window without killing the session
+    tmux_run({ "break-pane", "-d", "-s", existing.pane_id, "-n", "junie-bg" })
+    vim.cmd("silent! checktime")
+  else
+    ensure_junie_pane()
+  end
+end
+
+local function send_refs_to_junie(refs)
+  if #refs == 0 then
+    vim.notify("No file buffer(s) to send to Junie", vim.log.levels.WARN)
+    return
+  end
+  local text = table.concat(refs, " ") .. " "
+  if vim.env.TMUX then
+    local pid, cold = ensure_junie_pane()
+    send_to_junie_pane(pid, text, cold)
+  else
+    local cold = false
+    if not (junie_float.win and vim.api.nvim_win_is_valid(junie_float.win)) then
+      cold = toggle_junie_float()
+    end
+    if junie_float.job then
+      vim.defer_fn(function()
+        if junie_float.job then
+          vim.fn.chansend(junie_float.job, text)
+        end
+      end, cold and 2000 or 80)
+    end
+  end
+end
+
+local function send_file_to_junie(with_range)
   local rel = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(0), ":.")
-  if rel == "" then
+  if rel == "" or vim.bo.buftype ~= "" then
     vim.notify("No file in current buffer to send to Junie", vim.log.levels.WARN)
     return
   end
-  if not (junie_state.win and vim.api.nvim_win_is_valid(junie_state.win)) then
-    toggle_junie()
+  local ref = "@" .. rel
+  if with_range then
+    local l1 = vim.fn.line("v")
+    local l2 = vim.fn.line(".")
+    if l1 > l2 then
+      l1, l2 = l2, l1
+    end
+    ref = string.format("@%s:%d-%d", rel, l1, l2)
+    local esc = vim.api.nvim_replace_termcodes("<Esc>", true, false, true)
+    vim.api.nvim_feedkeys(esc, "nx", false)
   end
-  if junie_state.job then
-    vim.fn.chansend(junie_state.job, "@" .. rel .. " ")
+  send_refs_to_junie({ ref })
+end
+
+local function send_open_buffers_to_junie()
+  local refs = {}
+  local seen = {}
+  -- Include currently visible windows first, then any other listed real file buffers
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local buf = vim.api.nvim_win_get_buf(win)
+    if vim.bo[buf].buftype == "" then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" then
+        local rel = vim.fn.fnamemodify(name, ":.")
+        if not seen[rel] then
+          seen[rel] = true
+          table.insert(refs, "@" .. rel)
+        end
+      end
+    end
   end
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].buflisted and vim.bo[buf].buftype == "" then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" then
+        local rel = vim.fn.fnamemodify(name, ":.")
+        if not seen[rel] then
+          seen[rel] = true
+          table.insert(refs, "@" .. rel)
+        end
+      end
+    end
+  end
+  send_refs_to_junie(refs)
 end
 
 local function open_junie_review()
+  if vim.env.TMUX then
+    spawn_junie_pane("junie --review")
+    return
+  end
   local buf = vim.api.nvim_create_buf(false, true)
   local win = vim.api.nvim_open_win(buf, true, junie_float_opts(" junie --review "))
   vim.fn.termopen("junie --review", {
@@ -226,6 +401,8 @@ local function open_junie_review()
   vim.cmd("startinsert")
 end
 
-map("n", "<leader>jj", toggle_junie, { desc = "Junie AI (toggle floating window)" })
-map("n", "<leader>jf", send_file_to_junie, { desc = "Junie AI: send current @file" })
+map("n", "<leader>jj", toggle_junie, { desc = "Junie AI: toggle tmux side-pane" })
+map("n", "<leader>jf", function() send_file_to_junie(false) end, { desc = "Junie AI: send focused @file" })
+map("x", "<leader>jf", function() send_file_to_junie(true) end, { desc = "Junie AI: send selected @file:lines" })
+map("n", "<leader>jb", send_open_buffers_to_junie, { desc = "Junie AI: send all open @buffers" })
 map("n", "<leader>jr", open_junie_review, { desc = "Junie AI: review current branch" })
