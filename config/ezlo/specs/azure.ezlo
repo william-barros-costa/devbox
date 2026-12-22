@@ -16,16 +16,16 @@ type az_resource_group
 
 type az_aks_cluster(rg = opt.g)
   $ az aks list ${rg:+-g "$rg"} --query '[].[name, resourceGroup, kubernetesVersion, location]' -o tsv 2>/dev/null
-  cols name rg version location
+  cols name group version location
   insert name
-  show name rg version location
+  show name group version location
   cache 2m
 
 type az_keyvault(rg = opt.g)
   $ az keyvault list ${rg:+-g "$rg"} --query '[].[name, resourceGroup, location]' -o tsv 2>/dev/null
-  cols name rg location
+  cols name group location
   insert name
-  show name rg location
+  show name group location
   cache 2m
 
 type az_keyvault_secret(vault = opt.vault_name)
@@ -37,9 +37,9 @@ type az_keyvault_secret(vault = opt.vault_name)
 
 type az_acr(rg = opt.g)
   $ az acr list ${rg:+-g "$rg"} --query '[].[name, loginServer, resourceGroup]' -o tsv 2>/dev/null
-  cols name server rg
+  cols name server group
   insert name
-  show name server rg
+  show name server group
   cache 2m
 
 cmd az "Azure CLI"
@@ -138,3 +138,14 @@ cmd az keyvault secret show "Read a secret value from a Key Vault"
     $ az keyvault secret show --vault-name <vault> -n <secret> --query value -o tsv
     arg <vault> az_keyvault
     arg <secret> az_keyvault_secret(vault = arg.vault)
+
+cmd kubelogin "Azure Entra ID / AAD credential plugin for kubectl (AKS)"
+  effect read
+
+cmd kubelogin convert-kubeconfig "Convert AKS kubeconfig to use Azure CLI / Entra ID login mode"
+  effect write
+  opt -l --login <mode> = azurecli | devicecode | spn | msi | workloadidentity "Authentication mode"
+  opt --kubeconfig <file> file "Path to kubeconfig file"
+
+  recipe "Convert kubeconfig to reuse active az login session"
+    $ kubelogin convert-kubeconfig -l azurecli

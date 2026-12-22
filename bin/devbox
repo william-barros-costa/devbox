@@ -26,7 +26,7 @@ Profile & Lifecycle Commands:
   upgrade <client> [--image <ref>]  Pull remote image (if applicable) and recreate container cleanly
 
 Client Onboarding & Credential Setup:
-  setup <client> all                Guided setup wizard (git, ssh, gitlab, gpg, aws, azure, jira, harness, drone, air, junie)
+  setup <client> all                Guided setup wizard (git, ssh, gitlab, gpg, aws, azure, kube, jira, harness, drone, air, junie)
   setup <client> git [--name "..."] [--email "..."]
                                     Configure client Git name & email
   setup <client> ssh [--from <privkey>] [--host <host>] [--name <id_ed25519>]
@@ -38,7 +38,9 @@ Client Onboarding & Credential Setup:
   setup <client> aws [--profile <name>] [--static]
                                     Configure AWS SSO (--use-device-code) or static keys & default profile
   setup <client> azure [--tenant <id>] [--subscription <id-or-name>]
-                                    Authenticate Azure CLI via device code and optionally set default subscription
+                                    Authenticate Azure CLI via device code and set default subscription
+  setup <client> kube [--aks|--eks|--from <file>] [--rg <rg>] [--cluster <name>] [--region <region>] [--profile <aws>] [--admin] [--kubelogin]
+                                    Generate or import kubeconfig (Azure AKS, AWS EKS, or local file) into profile ~/.kube
   setup <client> jira [--auth basic|bearer]
                                     Save Jira token in profile env (0600) and run `jira init`
   setup <client> harness [--sso] [--api-url <url>] [--account <id>] [--org <id>] [--project <id>] [--profile <name>]
@@ -1395,10 +1397,146 @@ setup_azure() {
     podman exec "$cname" "$@"
   fi
 
+  if [ -z "$subscription" ] && [ -t 0 ]; then
+    printf '\nAvailable Azure subscriptions:\n'
+    podman exec "$cname" az account list --query '[].{name:name, id:id, default:isDefault}' -o table || true
+    subscription="$(prompt_val "Default subscription ID or name (leave blank to keep current)" "")"
+  fi
   if [ -n "$subscription" ]; then
     podman exec "$cname" az account set --subscription "$subscription"
   fi
   podman exec "$cname" az account show --query '{name:name, id:id, tenantId:tenantId, user:user.name}' -o table || true
+  printf '\nAzure CLI ready for "%s"! Next: run `devbox setup %s kube --aks` to fetch AKS kubeconfig.\n' "$name" "$name"
+}
+
+setup_kube() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  mode=""
+  src_file=""
+  rg=""
+  cluster=""
+  region=""
+  aws_profile=""
+  use_admin="no"
+  use_kubelogin="auto"
+  out_name=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --aks)       mode="aks" ;;
+      --eks)       mode="eks" ;;
+      --from)      mode="file"; shift; src_file="${1:-}" ;;
+      --rg)        shift; rg="${1:-}" ;;
+      --cluster)   shift; cluster="${1:-}" ;;
+      --region)    shift; region="${1:-}" ;;
+      --profile)   shift; aws_profile="${1:-}" ;;
+      --admin)     use_admin="yes" ;;
+      --kubelogin) use_kubelogin="yes" ;;
+      --no-kubelogin) use_kubelogin="no" ;;
+      --name)      shift; out_name="${1:-}" ;;
+      *) die "unknown option for setup kube: $1" ;;
+    esac
+    shift
+  done
+
+  mkdir -p "$pdir/kube"
+  chmod 0700 "$pdir/kube"
+
+  if [ -z "$mode" ]; then
+    if [ -t 0 ]; then
+      default_mode="file"
+      if [ -f "$pdir/azure/azureProfile.json" ]; then
+        default_mode="aks"
+      elif [ -f "$pdir/aws/config" ]; then
+        default_mode="eks"
+      fi
+      mode="$(prompt_val "Kubeconfig source (aks / eks / file)" "$default_mode")"
+    else
+      die "specify --aks, --eks, or --from <kubeconfig-file>"
+    fi
+  fi
+
+  case "$mode" in
+    aks)
+      if [ -z "$rg" ] || [ -z "$cluster" ]; then
+        printf '\nAKS clusters in active Azure subscription:\n'
+        podman exec "$cname" az aks list --query '[].{name:name, rg:resourceGroup, location:location, k8s:kubernetesVersion}' -o table || true
+        [ -n "$rg" ] || rg="$(prompt_val "AKS resource group" "")"
+        [ -n "$cluster" ] || cluster="$(prompt_val "AKS cluster name" "")"
+      fi
+      [ -n "$rg" ] && [ -n "$cluster" ] || die "AKS --rg and --cluster are required"
+
+      if [ "$use_admin" = "no" ] && [ -t 0 ]; then
+        prompt_yes_no "Fetch cluster-admin credentials (--admin)? (No = standard Entra ID / user credentials)" "n" && use_admin="yes"
+      fi
+
+      set -- az aks get-credentials --resource-group "$rg" --name "$cluster" --overwrite-existing
+      [ "$use_admin" = "yes" ] && set -- "$@" --admin
+      if [ -n "$out_name" ]; then
+        set -- "$@" --file "/home/dev/.kube/${out_name}"
+      fi
+      podman exec "$cname" "$@"
+
+      if [ "$use_admin" = "no" ] && [ "$use_kubelogin" != "no" ]; then
+        if podman exec "$cname" sh -c 'command -v kubelogin >/dev/null 2>&1'; then
+          if [ "$use_kubelogin" = "yes" ] || { [ -t 0 ] && prompt_yes_no "Convert kubeconfig for Entra ID RBAC via kubelogin (-l azurecli)?" "y"; }; then
+            if [ -n "$out_name" ]; then
+              podman exec "$cname" kubelogin convert-kubeconfig -l azurecli --kubeconfig "/home/dev/.kube/${out_name}" || true
+            else
+              podman exec "$cname" kubelogin convert-kubeconfig -l azurecli || true
+            fi
+          fi
+        fi
+      fi
+      ;;
+    eks)
+      [ -n "$aws_profile" ] || aws_profile="$(read_env_var "$pdir/env" "AWS_PROFILE")"
+      if [ -z "$region" ] && [ -t 0 ]; then
+        region="$(prompt_val "AWS region (leave blank for profile default)" "")"
+      fi
+      if [ -z "$cluster" ]; then
+        printf '\nEKS clusters:\n'
+        set -- aws eks list-clusters --output table
+        [ -n "$aws_profile" ] && set -- "$@" --profile "$aws_profile"
+        [ -n "$region" ] && set -- "$@" --region "$region"
+        podman exec "$cname" "$@" || true
+        cluster="$(prompt_val "EKS cluster name" "")"
+      fi
+      [ -n "$cluster" ] || die "EKS --cluster is required"
+
+      set -- aws eks update-kubeconfig --name "$cluster"
+      [ -n "$aws_profile" ] && set -- "$@" --profile "$aws_profile"
+      [ -n "$region" ] && set -- "$@" --region "$region"
+      [ -n "$out_name" ] && set -- "$@" --kubeconfig "/home/dev/.kube/${out_name}"
+      podman exec "$cname" "$@"
+      ;;
+    file)
+      [ -n "$src_file" ] || src_file="$(prompt_val "Path to existing host kubeconfig file" "$HOME/.kube/config")"
+      src_file="$(expand_path "$src_file")"
+      [ -f "$src_file" ] || die "kubeconfig file not found: $src_file"
+      dest_name="${out_name:-config}"
+      cp "$src_file" "$pdir/kube/${dest_name}"
+      chmod 0600 "$pdir/kube/${dest_name}"
+      printf 'Copied %s -> %s/kube/%s (mode 0600).\n' "$src_file" "$pdir" "$dest_name"
+      ;;
+    *)
+      die "unknown kube source '$mode' (expected: aks, eks, file)"
+      ;;
+  esac
+
+  chmod 0600 "$pdir/kube"/* 2>/dev/null || true
+  ctx="$(podman exec "$cname" kubectl config current-context 2>/dev/null || true)"
+  printf '\nKubeconfig ready for "%s" (current context: %s).\n' "$name" "${ctx:-none}"
+  printf '  - Switch contexts/namespaces anytime inside tmux: `kubie ctx` (`kc`) / `kubie ns` (`kn`)\n'
+  if podman exec "$cname" timeout 8 kubectl auth can-i get pods >/dev/null 2>&1; then
+    printf '  - Cluster connectivity check: OK\n'
+  else
+    printf '  - Cluster connectivity check: skipped or requires VPN/auth (verify with `devbox doctor %s`)\n' "$name"
+  fi
 }
 
 cmd_setup() {
@@ -1407,7 +1545,7 @@ cmd_setup() {
   validate_profile "$name"
   shift
   target="${1:-}"
-  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|azure|jira|harness|drone|air|junie|all> [options]"
+  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|azure|kube|jira|harness|drone|air|junie|all> [options]"
   shift
 
   case "$target" in
@@ -1417,6 +1555,7 @@ cmd_setup() {
     gpg)     setup_gpg "$name" "$@" ;;
     aws)     setup_aws "$name" "$@" ;;
     azure)   setup_azure "$name" "$@" ;;
+    kube)    setup_kube "$name" "$@" ;;
     jira)    setup_jira "$name" "$@" ;;
     harness) setup_harness "$name" "$@" ;;
     drone)   setup_drone "$name" "$@" ;;
@@ -1424,21 +1563,22 @@ cmd_setup() {
     junie)   setup_junie "$name" "$@" ;;
     all)
       ensure_running "$name"
-      prompt_yes_no "1/11 Configure Git identity (name & email)?" "y" && setup_git "$name"
-      prompt_yes_no "2/11 Configure SSH key & container ssh-agent?" "y" && setup_ssh "$name"
-      prompt_yes_no "3/11 Configure GitLab CLI (PAT + upload SSH key)?" "y" && setup_gitlab "$name"
-      prompt_yes_no "4/11 Configure GPG key (commit signing + optional GitLab upload)?" "n" && setup_gpg "$name"
-      prompt_yes_no "5/11 Configure AWS SSO / profile?" "y" && setup_aws "$name"
-      prompt_yes_no "6/11 Configure Azure CLI (device-code login)?" "n" && setup_azure "$name"
-      prompt_yes_no "7/11 Configure Jira CLI?" "n" && setup_jira "$name"
-      prompt_yes_no "8/11 Configure Harness CLI?" "n" && setup_harness "$name"
-      prompt_yes_no "9/11 Configure Drone CI CLI?" "n" && setup_drone "$name"
-      prompt_yes_no "10/11 Configure JetBrains Air CLI (company Air license OAuth + Junie proxy)?" "n" && setup_air "$name"
-      prompt_yes_no "11/11 Configure JetBrains Junie CLI & company skills repo?" "n" && setup_junie "$name"
+      prompt_yes_no "1/12 Configure Git identity (name & email)?" "y" && setup_git "$name"
+      prompt_yes_no "2/12 Configure SSH key & container ssh-agent?" "y" && setup_ssh "$name"
+      prompt_yes_no "3/12 Configure GitLab CLI (PAT + upload SSH key)?" "y" && setup_gitlab "$name"
+      prompt_yes_no "4/12 Configure GPG key (commit signing + optional GitLab upload)?" "n" && setup_gpg "$name"
+      prompt_yes_no "5/12 Configure AWS SSO / profile?" "y" && setup_aws "$name"
+      prompt_yes_no "6/12 Configure Azure CLI (device-code login)?" "n" && setup_azure "$name"
+      prompt_yes_no "7/12 Configure Kubernetes kubeconfig (AKS / EKS / file)?" "n" && setup_kube "$name"
+      prompt_yes_no "8/12 Configure Jira CLI?" "n" && setup_jira "$name"
+      prompt_yes_no "9/12 Configure Harness CLI?" "n" && setup_harness "$name"
+      prompt_yes_no "10/12 Configure Drone CI CLI?" "n" && setup_drone "$name"
+      prompt_yes_no "11/12 Configure JetBrains Air CLI (company Air license OAuth + Junie proxy)?" "n" && setup_air "$name"
+      prompt_yes_no "12/12 Configure JetBrains Junie CLI & company skills repo?" "n" && setup_junie "$name"
       printf '\nSetup complete! Run `devbox doctor %s` to verify.\n' "$name"
       ;;
     *)
-      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, azure, jira, harness, drone, air, junie, all)"
+      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, azure, kube, jira, harness, drone, air, junie, all)"
       ;;
   esac
 }

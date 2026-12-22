@@ -28,6 +28,7 @@ glab = "latest"
 # Kubernetes & GitOps
 kubectl = "latest"
 kubie = "latest"
+"aqua:Azure/kubelogin" = "latest"
 k9s = "latest"
 stern = "latest"
 helm = "latest"
