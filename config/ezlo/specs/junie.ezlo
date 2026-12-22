@@ -1,4 +1,10 @@
-# JetBrains Junie CLI & company skills sync specs & recipes
+# JetBrains Air CLI, Junie CLI & company skills sync specs & recipes
+
+type air_agent
+  values junie claude codex agy pi copilot
+
+type air_config_key
+  values port log-level release-track
 
 type junie_agent
   $ find "${HOME}/.junie/agents" .junie/agents -maxdepth 2 -type f -name '*.md' 2>/dev/null | sed 's|.*/||; s/\.md$//' | sort -u
@@ -9,6 +15,83 @@ type junie_repo
   $ { [ -n "${JUNIE_SKILLS_REPO:-}" ] && printf '%s\n' "$JUNIE_SKILLS_REPO"; for d in "${HOME}/.junie/repos"/*; do [ -d "$d/.git" ] && git -C "$d" remote get-url origin 2>/dev/null; done; } | sort -u
   cols url
   cache 30s
+
+cmd air "JetBrains Air CLI (AI license control plane & local agent proxy)"
+  effect read
+
+cmd air login "Authenticate with JetBrains Account / company Air license via OAuth"
+  effect remote
+
+  recipe "Log in to JetBrains Air (opens clickable OAuth URL in Kitty)"
+    $ air login
+
+cmd air logout "Sign out of JetBrains Air CLI and clear stored tokens"
+  effect write
+
+cmd air status "Show JetBrains Air auth state, local proxy status, and connected agents"
+  effect read
+
+  recipe "Check JetBrains Air login, proxy, and connected agents"
+    $ air status
+
+cmd air limit "Show remaining JetBrains AI credit usage and quota"
+  effect read
+
+  recipe "Check JetBrains Air AI credit usage"
+    $ air limit
+
+cmd air repair "Refresh JetBrains Air credentials, restart local proxy, and reconnect agents"
+  effect write
+
+  recipe "Repair/restart JetBrains Air local proxy and refresh credentials"
+    $ air repair
+
+cmd air update "Update JetBrains Air CLI binary in place"
+  effect write
+
+cmd air agents "Manage AI coding agents routed through JetBrains Air"
+  effect read
+
+cmd air agents add "Permanently route an AI coding agent through JetBrains Air proxy"
+  effect write
+  opt --provider <provider> = openai | anthropic "Provider for Copilot routing"
+  opt --model <model> "Optional model ID override"
+  arg <agent> air_agent
+
+  recipe "Connect Junie CLI to JetBrains Air proxy permanently"
+    $ air agents add junie
+
+  recipe "Connect an AI coding agent to JetBrains Air proxy"
+    $ air agents add <agent>
+    arg <agent> air_agent
+
+cmd air agents remove "Disconnect an AI coding agent from JetBrains Air and restore original config"
+  effect write
+  arg <agent> air_agent
+
+  recipe "Disconnect an AI coding agent from JetBrains Air proxy"
+    $ air agents remove <agent>
+    arg <agent> air_agent
+
+cmd air agents run "Run an AI coding agent for one session through JetBrains Air without editing its config"
+  effect write
+  opt --provider <provider> = openai | anthropic "Provider for Copilot routing"
+  arg <agent> air_agent
+
+  recipe "Run an AI coding agent once through JetBrains Air proxy"
+    $ air agents run <agent>
+    arg <agent> air_agent
+
+cmd air config "View JetBrains Air CLI local proxy configuration"
+  effect read
+
+cmd air config set "Update a JetBrains Air CLI configuration parameter"
+  effect write
+  arg <key> air_config_key
+  arg <value>
+
+  recipe "Enable debug logging for JetBrains Air local proxy"
+    $ air config set log-level debug
 
 cmd junie "JetBrains Junie AI coding agent CLI"
   effect write

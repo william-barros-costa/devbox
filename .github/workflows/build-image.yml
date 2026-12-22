@@ -88,8 +88,15 @@ jobs:
             harness --version
             drone --version
             junie --version
+            air --version
             aws --version
-            /usr/local/lib/devbox/doctor.sh --tls https://github.com
+            /usr/local/lib/devbox/entrypoint.sh sh -c "
+              set -eu
+              printf smoke-secret | secret-tool store --label=smoke service wire-jbai account ci
+              test \"\$(secret-tool lookup service wire-jbai account ci)\" = smoke-secret
+              secret-tool clear service wire-jbai account ci
+              /usr/local/lib/devbox/doctor.sh --tls https://github.com
+            "
           '
 
       - name: Log in to GHCR

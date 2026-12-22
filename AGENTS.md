@@ -4,7 +4,7 @@ This repository builds a portable, terminal-only DevOps workstation (`devbox`) p
 
 ## Architecture & Invariants
 - **One stateless image + one long-lived container per consulting client** (`devbox-<client>`), backed by an isolated host profile directory (`~/.local/share/devbox/profiles/<client>/`).
-- **Golden Rule:** `devbox rm <client>` or `devbox upgrade <client>` must NEVER lose client credentials, SSH/GPG keys, kubeconfigs, AWS configs, Harness/Drone/Junie configs, history, or repos.
+- **Golden Rule:** `devbox rm <client>` or `devbox upgrade <client>` must NEVER lose client credentials, SSH/GPG keys, kubeconfigs, AWS configs, Harness/Drone/Air/Junie configs, history, or repos.
 - **Portability:** Every change must keep `linux/amd64` + `linux/arm64` builds working and keep `bin/devbox` POSIX `sh`-compatible across both Linux and macOS Podman Machine.
 - **No Mason / no runtime installs:** All CLIs, TUIs, Neovim plugins, 16 Treesitter parsers, and DevOps LSPs are pre-baked at image build time (`Containerfile` + `mise.toml`).
 - **CI (`build-image.yml`):** Builds natively on `ubuntu-24.04` and `ubuntu-24.04-arm`, passes `GITHUB_TOKEN` via `--secret id=github_token,env=GITHUB_TOKEN` (never baked into layers or echoed under `set -x`), retries `mise install`, runs `ezlo check` + `doctor.sh --tls`, and publishes a multi-arch manifest to GHCR.
@@ -27,5 +27,5 @@ This repository builds a portable, terminal-only DevOps workstation (`devbox`) p
   - Git & AI floats: `<Space>gg` floating `lazygit`, `<Space>gd`/`gh`/`gH`/`gq` Diffview (merge conflicts on `<Space>cn/cp/co/ct/cb/ca`), `<Space>jj` persistent floating `junie` (`Ctrl-q` hides), `<Space>jf` send `@file`, `<Space>jr` `junie --review`.
 
 ## Current State & Next Planned Feature
-- **Repo state:** All 5 phases plus Harness CLI 3.0, Drone CLI + linter, JetBrains Junie CLI + `junie-sync` (Bitbucket skills/extensions), full dynamic `ezlo` audit, CI `GITHUB_TOKEN` secret mount, `yazi.nvim`, dashboard `0-9` recent files, Visual `<Esc>` fix, and Visual `<Space>r` replace are complete and pushed.
+- **Repo state:** All 5 phases plus Harness CLI 3.0, Drone CLI + linter, JetBrains Air CLI (with headless per-client D-Bus + GNOME Keyring Secret Service) + Junie CLI + `junie-sync` (Bitbucket skills/extensions), full dynamic `ezlo` audit, CI `GITHUB_TOKEN` secret mount, `yazi.nvim`, dashboard `0-9` recent files, Visual `<Esc>` fix, and Visual `<Space>r` replace are complete.
 - **Next planned feature (designed, NOT implemented yet):** `devbox setup <client> vault` — see full draft plan in `docs/plans/vault-setup-plan.md` (auto-import client secrets from **KeePassXC** / **Bitwarden** using a `devbox/<client>/` convention, with `--dry-run`, `--only`, `0700` temp cleanup, and optional container fallback). Confirm the open design questions in that doc with the user before implementing.

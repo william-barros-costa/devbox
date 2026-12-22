@@ -32,11 +32,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential \
       ca-certificates \
       curl \
+      dbus \
       file \
       git \
+      gnome-keyring \
       gnupg \
       kitty-terminfo \
       less \
+      libsecret-tools \
       libxml2 \
       locales \
       man-db \
@@ -185,6 +188,7 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          "/home/${USERNAME}/.gnupg" \
          "/home/${USERNAME}/.harness" \
          "/home/${USERNAME}/.junie" \
+         "/home/${USERNAME}/.jetbrains-central" \
          "/home/${USERNAME}/.local/bin" \
          "/home/${USERNAME}/.config/tmux" \
          "/home/${USERNAME}/.config/zsh" \
@@ -203,15 +207,17 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          /etc/devbox/ca \
          /etc/devbox/profile-recipes \
          /usr/local/lib/devbox \
-    && chmod 0700 "/home/${USERNAME}/.ssh" "/home/${USERNAME}/.gnupg" "/home/${USERNAME}/.harness" "/home/${USERNAME}/.junie" \
+    && chmod 0700 "/home/${USERNAME}/.ssh" "/home/${USERNAME}/.gnupg" "/home/${USERNAME}/.harness" "/home/${USERNAME}/.junie" "/home/${USERNAME}/.jetbrains-central" \
     && chown -R "${USER_UID}:${USER_GID}" "/home/${USERNAME}"
 
-# 10. Install JetBrains Junie CLI (multi-arch: linux-amd64 & linux-arm64) into /home/dev/.local
+# 10. Install JetBrains Junie CLI & Air CLI (multi-arch: linux-amd64 & linux-arm64) into /home/dev/.local
 USER dev
 RUN set -eux; \
     curl -fsSL https://junie.jetbrains.com/install.sh | bash; \
     /home/dev/.local/bin/junie --version; \
-    rm -rf /home/dev/.junie/logs /home/dev/.zshrc
+    curl -fsSL https://download.jetbrains.com/air-cli/stable/install.sh | bash; \
+    /home/dev/.local/bin/air --version; \
+    rm -rf /home/dev/.junie/logs /home/dev/.jetbrains-central/* /home/dev/.zshrc
 USER root
 
 # 11. Copy helper scripts and dotfiles
@@ -241,6 +247,8 @@ ENV MISE_CACHE_DIR=/home/dev/.cache/mise \
     EZLO_CACHE_DIR=/home/dev/.cache/ezlo \
     EZLO_SOCKET=/tmp/ezlo-1000.sock \
     SSH_AUTH_SOCK=/tmp/devbox-ssh-agent.sock \
+    XDG_RUNTIME_DIR=/tmp/devbox-runtime \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/devbox-dbus.sock \
     TENV_ROOT=/home/dev/.cache/tenv \
     TENV_AUTO_INSTALL=true \
     SSL_CERT_FILE=/home/dev/.local/state/devbox/ca-bundle.pem \

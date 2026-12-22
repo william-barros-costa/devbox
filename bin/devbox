@@ -26,7 +26,7 @@ Profile & Lifecycle Commands:
   upgrade <client> [--image <ref>]  Pull remote image (if applicable) and recreate container cleanly
 
 Client Onboarding & Credential Setup:
-  setup <client> all                Guided setup wizard (git, ssh, gitlab, gpg, aws, jira, harness, drone, junie)
+  setup <client> all                Guided setup wizard (git, ssh, gitlab, gpg, aws, jira, harness, drone, air, junie)
   setup <client> git [--name "..."] [--email "..."]
                                     Configure client Git name & email
   setup <client> ssh [--from <privkey>] [--host <host>] [--name <id_ed25519>]
@@ -43,8 +43,10 @@ Client Onboarding & Credential Setup:
                                     Configure Harness CLI 3.0 (interactive TUI/SSO or token flags)
   setup <client> drone [--server <url>]
                                     Save DRONE_SERVER + DRONE_TOKEN in profile env (0600) and verify `drone info`
-  setup <client> junie [--repo <bitbucket-url>] [--auth-token] [--sync] [--run-installer]
-                                    Configure Junie CLI auth and clone/sync company skills & extensions repo
+  setup <client> air [--no-junie] [--port <port>]
+                                    Authenticate JetBrains Air CLI via OAuth and connect Junie to your Air license
+  setup <client> junie [--air] [--repo <bitbucket-url>] [--auth-token] [--sync] [--run-installer]
+                                    Configure Junie CLI auth (Air or direct) and clone/sync company skills & extensions repo
 
 Corporate & Portability Commands:
   doctor <client> [--tls <url>] [--visual]
@@ -246,6 +248,7 @@ cmd_profile_new() {
     "$pdir/gnupg" \
     "$pdir/harness" \
     "$pdir/junie" \
+    "$pdir/jetbrains-central" \
     "$pdir/glab-cli" \
     "$pdir/git" \
     "$pdir/ca" \
@@ -254,8 +257,9 @@ cmd_profile_new() {
     "$pdir/state/zsh" \
     "$pdir/state/nvim" \
     "$pdir/state/jira" \
-    "$pdir/state/granted"
-  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie"
+    "$pdir/state/granted" \
+    "$pdir/state/keyrings"
+  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/state/keyrings"
 
   cat >"$pdir/env" <<EOF
 # Client-specific environment for "$name" (loaded via podman --env-file & sourced by zsh)
@@ -387,11 +391,11 @@ cmd_up() {
 
   # Ensure subdirs exist (safe when upgrading profile layout)
   mkdir -p \
-    "$pdir/aws" "$pdir/kube" "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/glab-cli" "$pdir/git" \
+    "$pdir/aws" "$pdir/kube" "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/glab-cli" "$pdir/git" \
     "$pdir/ca" "$pdir/recipes" \
     "$pdir/state/ezlo" "$pdir/state/zsh" "$pdir/state/nvim" \
-    "$pdir/state/jira" "$pdir/state/granted"
-  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie"
+    "$pdir/state/jira" "$pdir/state/granted" "$pdir/state/keyrings"
+  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/state/keyrings"
   [ -f "$pdir/env" ] && chmod 0600 "$pdir/env"
 
   sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
@@ -422,6 +426,7 @@ cmd_up() {
     -v "$pdir/gnupg:/home/dev/.gnupg" \
     -v "$pdir/harness:/home/dev/.harness" \
     -v "$pdir/junie:/home/dev/.junie" \
+    -v "$pdir/jetbrains-central:/home/dev/.jetbrains-central" \
     -v "$pdir/glab-cli:/home/dev/.config/glab-cli" \
     -v "$pdir/git:/home/dev/.config/git/profile" \
     -v "$pdir/ca:/etc/devbox/ca:ro" \
@@ -446,6 +451,7 @@ cmd_up() {
       -p 127.0.0.1:8250:8250 \
       -p 127.0.0.1:8000:8000 \
       -p 127.0.0.1:7171:7171 \
+      -p 127.0.0.1:19515:19515 \
       -v "devbox-${name}-src:/home/dev/src"
 
     if [ -n "$extra_ports" ]; then
@@ -1016,6 +1022,57 @@ setup_drone() {
   podman exec -e "DRONE_SERVER=${d_server}" -e "DRONE_TOKEN=${d_token}" "$cname" drone info || true
 }
 
+setup_air() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  connect_junie="yes"
+  proxy_port=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --no-junie) connect_junie="no" ;;
+      --port)     shift; proxy_port="${1:-}" ;;
+      *) die "unknown option for setup air: $1" ;;
+    esac
+    shift
+  done
+
+  mkdir -p "$pdir/jetbrains-central" "$pdir/junie" "$pdir/state/keyrings"
+  chmod 0700 "$pdir/jetbrains-central" "$pdir/junie" "$pdir/state/keyrings"
+
+  if [ -n "$proxy_port" ]; then
+    set_env_var "$pdir/env" "WIRE_PROXY_PORT" "$proxy_port"
+    podman exec "$cname" air config set port "$proxy_port" >/dev/null 2>&1 || true
+  fi
+
+  printf 'Starting JetBrains Air CLI OAuth login for "%s"...\n' "$name"
+  printf 'Tip: Ctrl+Shift+Click the printed URL in Kitty (or paste from clipboard) to complete sign-in.\n'
+  if [ -t 0 ] && [ -t 1 ]; then
+    podman exec -it --detach-keys="" \
+      -e "BROWSER=/usr/local/bin/devbox-open" \
+      -e "TERM=${TERM:-xterm-kitty}" \
+      -e "COLORTERM=truecolor" \
+      "$cname" air login
+  else
+    podman exec -e "BROWSER=/usr/local/bin/devbox-open" "$cname" air login
+  fi
+
+  if [ "$connect_junie" = "yes" ]; then
+    printf 'Connecting Junie CLI to JetBrains Air proxy...\n'
+    podman exec "$cname" air agents add junie
+  fi
+
+  podman exec "$cname" air status || true
+
+  printf '\nJetBrains Air CLI ready for "%s"!\n' "$name"
+  printf '  - Inside tmux:   run `junie` (now routed through your Air license) or `air status` / `air limit`\n'
+  printf '  - Inside Neovim: press <Space>jj (floating Junie), <Space>jf (send file), <Space>jr (review)\n'
+  printf '  - If proxy ever needs refresh: `air repair`\n'
+}
+
 setup_junie() {
   name="$1"
   shift
@@ -1024,11 +1081,13 @@ setup_junie() {
   cname="$(container_name "$name")"
 
   repo_url=""
+  want_air="no"
   want_token="no"
   sync_only="no"
   run_installer="no"
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --air)           want_air="yes" ;;
       --repo)          shift; repo_url="${1:-}" ;;
       --auth-token)    want_token="yes" ;;
       --sync)          sync_only="yes" ;;
@@ -1042,8 +1101,17 @@ setup_junie() {
   chmod 0700 "$pdir/junie"
 
   if [ "$sync_only" = "no" ]; then
-    if [ "$want_token" = "no" ] && [ -t 0 ]; then
-      if prompt_yes_no "Configure a Junie API Key (from junie.jetbrains.com/cli)? (No = use interactive JetBrains Account OAuth on first launch)" "n"; then
+    if [ "$want_air" = "yes" ]; then
+      setup_air "$name"
+    elif [ "$want_token" = "no" ] && [ -t 0 ]; then
+      if [ -f "$pdir/jetbrains-central/tokens.enc" ]; then
+        printf 'Detected existing JetBrains Air login for "%s".\n' "$name"
+        if prompt_yes_no "Ensure Junie is connected to JetBrains Air proxy?" "y"; then
+          podman exec "$cname" air agents add junie || true
+        fi
+      elif prompt_yes_no "Route Junie through a JetBrains Air company license (air login)? (No = direct Junie OAuth / API key)" "y"; then
+        setup_air "$name"
+      elif prompt_yes_no "Configure a direct Junie API Key (from junie.jetbrains.com/cli)? (No = interactive JetBrains Account OAuth on first launch)" "n"; then
         want_token="yes"
       fi
     fi
@@ -1077,7 +1145,7 @@ setup_junie() {
   fi
 
   printf '\nJunie CLI ready for "%s"!\n' "$name"
-  printf '  - Inside tmux:   run `junie` (first run prompts JetBrains Account OAuth if no JUNIE_API_KEY)\n'
+  printf '  - Inside tmux:   run `junie` (routed via Air if configured, else direct OAuth / JUNIE_API_KEY)\n'
   printf '  - Inside Neovim: press <Space>jj (floating Junie), <Space>jf (send file), <Space>jr (review)\n'
   printf '  - Pull skill updates anytime: `junie-sync` (or `devbox setup %s junie --sync`)\n' "$name"
 }
@@ -1088,7 +1156,7 @@ cmd_setup() {
   validate_profile "$name"
   shift
   target="${1:-}"
-  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|jira|harness|drone|junie|all> [options]"
+  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|jira|harness|drone|air|junie|all> [options]"
   shift
 
   case "$target" in
@@ -1100,22 +1168,24 @@ cmd_setup() {
     jira)    setup_jira "$name" "$@" ;;
     harness) setup_harness "$name" "$@" ;;
     drone)   setup_drone "$name" "$@" ;;
+    air)     setup_air "$name" "$@" ;;
     junie)   setup_junie "$name" "$@" ;;
     all)
       ensure_running "$name"
-      prompt_yes_no "1/9 Configure Git identity (name & email)?" "y" && setup_git "$name"
-      prompt_yes_no "2/9 Configure SSH key & container ssh-agent?" "y" && setup_ssh "$name"
-      prompt_yes_no "3/9 Configure GitLab CLI (PAT + upload SSH key)?" "y" && setup_gitlab "$name"
-      prompt_yes_no "4/9 Configure GPG key (commit signing + optional GitLab upload)?" "n" && setup_gpg "$name"
-      prompt_yes_no "5/9 Configure AWS SSO / profile?" "y" && setup_aws "$name"
-      prompt_yes_no "6/9 Configure Jira CLI?" "n" && setup_jira "$name"
-      prompt_yes_no "7/9 Configure Harness CLI?" "n" && setup_harness "$name"
-      prompt_yes_no "8/9 Configure Drone CI CLI?" "n" && setup_drone "$name"
-      prompt_yes_no "9/9 Configure JetBrains Junie CLI & company skills repo?" "n" && setup_junie "$name"
+      prompt_yes_no "1/10 Configure Git identity (name & email)?" "y" && setup_git "$name"
+      prompt_yes_no "2/10 Configure SSH key & container ssh-agent?" "y" && setup_ssh "$name"
+      prompt_yes_no "3/10 Configure GitLab CLI (PAT + upload SSH key)?" "y" && setup_gitlab "$name"
+      prompt_yes_no "4/10 Configure GPG key (commit signing + optional GitLab upload)?" "n" && setup_gpg "$name"
+      prompt_yes_no "5/10 Configure AWS SSO / profile?" "y" && setup_aws "$name"
+      prompt_yes_no "6/10 Configure Jira CLI?" "n" && setup_jira "$name"
+      prompt_yes_no "7/10 Configure Harness CLI?" "n" && setup_harness "$name"
+      prompt_yes_no "8/10 Configure Drone CI CLI?" "n" && setup_drone "$name"
+      prompt_yes_no "9/10 Configure JetBrains Air CLI (company Air license OAuth + Junie proxy)?" "n" && setup_air "$name"
+      prompt_yes_no "10/10 Configure JetBrains Junie CLI & company skills repo?" "n" && setup_junie "$name"
       printf '\nSetup complete! Run `devbox doctor %s` to verify.\n' "$name"
       ;;
     *)
-      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, jira, harness, drone, junie, all)"
+      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, jira, harness, drone, air, junie, all)"
       ;;
   esac
 }
@@ -1156,7 +1226,7 @@ cmd_backup() {
   trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
   cp -R "$pdir" "$tmpdir/profile"
-  rm -f "$tmpdir/profile/state/ssh-agent.sock" "$tmpdir/profile/state/ssh-agent.env"
+  rm -f "$tmpdir/profile/state/ssh-agent.sock" "$tmpdir/profile/state/ssh-agent.env" "$tmpdir/profile/jetbrains-central/proxy.pid"
   find "$tmpdir/profile/gnupg" -type s -delete 2>/dev/null || true
   if podman volume exists "devbox-${name}-src" 2>/dev/null; then
     printf 'Exporting named volume devbox-%s-src...\n' "$name"
@@ -1184,7 +1254,7 @@ cmd_restore() {
   [ -d "$tmpdir/profile" ] || die "invalid backup archive (missing profile/ directory)"
   mkdir -p "$PROFILES_ROOT"
   cp -R "$tmpdir/profile" "$pdir"
-  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" 2>/dev/null || true
+  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/state/keyrings" 2>/dev/null || true
   [ -f "$pdir/env" ] && chmod 0600 "$pdir/env" 2>/dev/null || true
 
   if [ -f "$tmpdir/src-volume.tar" ]; then

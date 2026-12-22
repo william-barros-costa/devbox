@@ -57,7 +57,7 @@ fi
 echo
 echo "2. Core CLI / TUI Toolchain"
 for bin in zsh ezlo nvim starship fzf fd rg bat eza zoxide direnv delta jq yq \
-           lazygit glab harness drone junie junie-sync kubectl kubie k9s stern helm kustomize argocd flux \
+           lazygit glab harness drone air junie junie-sync kubectl kubie k9s stern helm kustomize argocd flux \
            aws assume session-manager-plugin podman docker podman-tui dive skopeo \
            tenv tofu tflint tftui ansible ansible-lint \
            sops age vault op passage \
@@ -159,7 +159,7 @@ fi
 
 echo
 echo "7. Profile Mounts, SSH/GPG Agents, Git Identity & Client Auth"
-for dir in "${HOME}/.aws" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/.harness" "${HOME}/.junie" "${HOME}/src" "${HOME}/.local/state/devbox"; do
+for dir in "${HOME}/.aws" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/.harness" "${HOME}/.junie" "${HOME}/.jetbrains-central" "${HOME}/src" "${HOME}/.local/state/devbox"; do
   if [ -d "$dir" ] && [ -w "$dir" ]; then
     ok "writable: $dir"
   else
@@ -172,6 +172,11 @@ if [ -S "${SSH_SOCK}" ]; then
   ok "ssh-agent running (${key_count} key(s) loaded)"
 else
   warn "ssh-agent socket not running at ${SSH_SOCK}"
+fi
+if [ -S "/tmp/devbox-dbus.sock" ] && dbus-send --session --dest=org.freedesktop.secrets --type=method_call --print-reply /org/freedesktop/secrets org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
+  ok "headless Secret Service active (D-Bus + gnome-keyring for JetBrains Air)"
+else
+  warn "headless Secret Service not active at /tmp/devbox-dbus.sock (started automatically by entrypoint.sh)"
 fi
 gpg_count="$(gpg --list-secret-keys --with-colons 2>/dev/null | grep -c '^sec:' || true)"
 if [ "${gpg_count:-0}" -gt 0 ]; then
@@ -241,6 +246,16 @@ if [ -n "${DRONE_SERVER:-}" ]; then
   else
     warn "DRONE_SERVER set (${DRONE_SERVER}), but drone info failed (run: devbox setup ${DEVBOX_PROFILE:-<client>} drone)"
   fi
+fi
+
+if [ -f "${HOME}/.jetbrains-central/tokens.enc" ]; then
+  if timeout 6 air status >/dev/null 2>&1; then
+    ok "JetBrains Air CLI authenticated & proxy ready"
+  else
+    warn "JetBrains Air tokens present, but air status failed (run: air repair or devbox setup ${DEVBOX_PROFILE:-<client>} air)"
+  fi
+else
+  warn "JetBrains Air CLI not configured yet for this profile (run: devbox setup ${DEVBOX_PROFILE:-<client>} air)"
 fi
 
 junie_skills="$(find "${HOME}/.junie/skills" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"

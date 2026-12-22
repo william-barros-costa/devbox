@@ -28,10 +28,14 @@ if [[ -s "${CA_BUNDLE}" ]]; then
   export UV_NATIVE_TLS=1
 fi
 
-# 2. Attach to container ssh-agent socket & configure GPG terminal pinentry
+# 2. Attach to container ssh-agent & headless D-Bus Secret Service sockets, configure GPG TTY
 SSH_AGENT_SOCK="/tmp/devbox-ssh-agent.sock"
 if [[ -S "${SSH_AGENT_SOCK}" ]]; then
   export SSH_AUTH_SOCK="${SSH_AGENT_SOCK}"
+fi
+export XDG_RUNTIME_DIR="/tmp/devbox-runtime"
+if [[ -S "/tmp/devbox-dbus.sock" ]]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/devbox-dbus.sock"
 fi
 if [[ -t 0 ]]; then
   export GPG_TTY="$(tty 2>/dev/null || true)"

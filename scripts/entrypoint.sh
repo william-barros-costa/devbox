@@ -11,7 +11,9 @@ mkdir -p \
   "${STATE_DIR}/nvim" \
   "${STATE_DIR}/jira" \
   "${STATE_DIR}/granted" \
+  "${STATE_DIR}/keyrings" \
   "${HOME}/.config/git/profile"
+chmod 0700 "${STATE_DIR}/keyrings" 2>/dev/null || true
 
 # 1. Assemble custom CA bundle (system roots + any corporate *.crt in /etc/devbox/ca)
 CA_BUNDLE="${STATE_DIR}/ca-bundle.pem"
@@ -64,12 +66,19 @@ if [ -d "${HOME}/.junie" ]; then
   chmod 0700 "${HOME}/.junie" 2>/dev/null || true
   mkdir -p "${HOME}/.junie/skills" "${HOME}/.junie/extensions" "${HOME}/.junie/commands" "${HOME}/.junie/agents" "${HOME}/.junie/repos"
 fi
+if [ -d "${HOME}/.jetbrains-central" ]; then
+  chmod 0700 "${HOME}/.jetbrains-central" 2>/dev/null || true
+fi
 
 # 3. Link per-client tool state into profile state WITHOUT touching ~/.local/share/nvim
-mkdir -p "${HOME}/.local/state" "${HOME}/.config"
+mkdir -p "${HOME}/.local/state" "${HOME}/.local/share" "${HOME}/.config"
 if [ ! -L "${HOME}/.local/state/nvim" ]; then
   rm -rf "${HOME}/.local/state/nvim"
   ln -s "${STATE_DIR}/nvim" "${HOME}/.local/state/nvim"
+fi
+if [ ! -L "${HOME}/.local/share/keyrings" ]; then
+  rm -rf "${HOME}/.local/share/keyrings"
+  ln -s "${STATE_DIR}/keyrings" "${HOME}/.local/share/keyrings"
 fi
 if [ ! -L "${HOME}/.config/.jira" ]; then
   rm -rf "${HOME}/.config/.jira"
@@ -78,6 +87,53 @@ fi
 if [ ! -L "${HOME}/.config/granted" ]; then
   rm -rf "${HOME}/.config/granted"
   ln -s "${STATE_DIR}/granted" "${HOME}/.config/granted"
+fi
+
+# 3b. Headless D-Bus session bus + GNOME Keyring Secret Service (per-client isolated; required by JetBrains Air CLI)
+export XDG_RUNTIME_DIR="/tmp/devbox-runtime"
+mkdir -p "${XDG_RUNTIME_DIR}"
+chmod 0700 "${XDG_RUNTIME_DIR}"
+if [ ! -f "${STATE_DIR}/keyrings/default" ]; then
+  printf 'Default_keyring' >"${STATE_DIR}/keyrings/default"
+  cat >"${STATE_DIR}/keyrings/Default_keyring.keyring" <<'EOF'
+[keyring]
+display-name=Default keyring
+ctime=0
+mtime=0
+lock-on-idle=false
+lock-after=false
+EOF
+  chmod 0600 "${STATE_DIR}/keyrings/default" "${STATE_DIR}/keyrings/Default_keyring.keyring"
+fi
+DBUS_SOCK="/tmp/devbox-dbus.sock"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=${DBUS_SOCK}"
+if command -v dbus-daemon >/dev/null 2>&1; then
+  if [ ! -S "${DBUS_SOCK}" ] || ! dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1; then
+    rm -f "${DBUS_SOCK}"
+    dbus-daemon --session --address="unix:path=${DBUS_SOCK}" --fork >/dev/null 2>&1 || true
+  fi
+  if [ -S "${DBUS_SOCK}" ] && command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    if ! dbus-send --session --dest=org.freedesktop.secrets --type=method_call --print-reply /org/freedesktop/secrets org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
+      gnome-keyring-daemon --daemonize --components=secrets --control-directory="${XDG_RUNTIME_DIR}/keyring" >/dev/null 2>&1 || true
+    fi
+  fi
+fi
+
+# 3c. Clean up stale JetBrains Air proxy PID and revive local proxy if profile is already authenticated
+if [ -d "${HOME}/.jetbrains-central" ] && command -v air >/dev/null 2>&1; then
+  air_pid_file="${HOME}/.jetbrains-central/proxy.pid"
+  air_running=0
+  if [ -f "${air_pid_file}" ]; then
+    air_pid="$(tr -dc '0-9' <"${air_pid_file}" 2>/dev/null || true)"
+    if [ -n "${air_pid}" ] && kill -0 "${air_pid}" 2>/dev/null; then
+      air_running=1
+    else
+      rm -f "${air_pid_file}"
+    fi
+  fi
+  if [ "${air_running}" -eq 0 ] && [ -f "${HOME}/.jetbrains-central/tokens.enc" ]; then
+    air repair >/dev/null 2>&1 &
+  fi
 fi
 
 # 4. Sync per-profile ezlo recipes with safe permissions (ezlo skips group/world-writable specs)
