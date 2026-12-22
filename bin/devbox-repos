@@ -128,31 +128,57 @@ def _fetch_bitbucket_server(src: dict[str, Any]) -> list[tuple[str, str, str, st
     return rows
 
 
+def _normalize_bb_workspace(raw: str) -> str:
+    ws = raw.strip()
+    if "bitbucket.org/" in ws:
+        ws = ws.split("bitbucket.org/", 1)[1]
+    return ws.strip("/").split("/", 1)[0]
+
+
 def _fetch_bitbucket_cloud(src: dict[str, Any]) -> list[tuple[str, str, str, str]]:
     name = src["name"]
-    workspace = src.get("workspace", "").strip()
     headers = _auth_headers(src, "Bearer")
-    if workspace:
-        url = f"https://api.bitbucket.org/2.0/repositories/{urllib.parse.quote(workspace)}?pagelen=100&sort=-updated_on"
+    ws_raw = src.get("workspace", "").strip()
+    workspaces: list[str] = []
+    if ws_raw:
+        workspaces = [_normalize_bb_workspace(w) for w in ws_raw.split(",") if _normalize_bb_workspace(w)]
     else:
-        url = "https://api.bitbucket.org/2.0/repositories?role=member&pagelen=100&sort=-updated_on"
-    rows: list[tuple[str, str, str, str]] = []
-    for _ in range(3):
-        data = _http_json(url, headers)
-        for repo in data.get("values", []):
-            ssh_url = ""
-            for link in repo.get("links", {}).get("clone", []):
-                if link.get("name") == "ssh" and link.get("href"):
-                    ssh_url = link["href"]
+        # Global /2.0/repositories?role=member was removed (CHANGE-2770 -> 404);
+        # discover workspaces via /2.0/user/workspaces (fallback /2.0/workspaces).
+        for ws_ep in (
+            "https://api.bitbucket.org/2.0/user/workspaces?pagelen=100",
+            "https://api.bitbucket.org/2.0/workspaces?pagelen=100",
+        ):
+            try:
+                ws_data = _http_json(ws_ep, headers)
+                for item in ws_data.get("values", []):
+                    slug = item.get("slug") or item.get("workspace", {}).get("slug") or ""
+                    if slug and slug not in workspaces:
+                        workspaces.append(slug)
+                if workspaces:
                     break
-            if not ssh_url:
+            except Exception:
                 continue
-            label = repo.get("full_name") or repo.get("slug") or ""
-            desc = _clean(repo.get("description"))
-            rows.append((ssh_url, label, name, desc))
-        url = data.get("next") or ""
-        if not url:
-            break
+
+    rows: list[tuple[str, str, str, str]] = []
+    for ws in workspaces:
+        url = f"https://api.bitbucket.org/2.0/repositories/{urllib.parse.quote(ws)}?pagelen=100&sort=-updated_on"
+        for _ in range(3):
+            data = _http_json(url, headers)
+            for repo in data.get("values", []):
+                ssh_url = ""
+                for link in repo.get("links", {}).get("clone", []):
+                    if link.get("name") == "ssh" and link.get("href"):
+                        ssh_url = link["href"]
+                        break
+                if not ssh_url:
+                    continue
+                label = repo.get("full_name") or repo.get("slug") or ""
+                desc = _clean(repo.get("description"))
+                rows.append((ssh_url, label, name, desc))
+            url = data.get("next") or ""
+            if not url:
+                break
     return rows
 
 
