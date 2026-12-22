@@ -250,7 +250,7 @@ return {
     dependencies = { "nvim-lua/plenary.nvim" },
     event = "VeryLazy",
     keys = {
-      { "-", mode = { "n", "v" }, "<cmd>Yazi<CR>", desc = "Open file popup at current file (Yazi)" },
+      { "-", mode = { "n", "v" }, "<cmd>Yazi cwd<CR>", desc = "Open file popup in working dir (Yazi)" },
       {
         "<leader>e",
         function()
@@ -261,6 +261,7 @@ return {
     },
     opts = {
       open_for_directories = false,
+      change_neovim_cwd_on_close = false,
       floating_window_scaling_factor = 0.9,
       yazi_floating_window_border = "rounded",
       keymaps = {
