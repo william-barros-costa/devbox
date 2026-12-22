@@ -171,6 +171,16 @@ RUN set -eux; \
     rm -rf /root/.cache/uv; \
     chmod -R a+rX /opt/uv-tools /opt/uv-python
 
+# 7b. Azure CLI (multi-arch: linux/amd64 & linux/arm64) in isolated Python 3.12 venv via uv
+RUN set -eux; \
+    uv venv --python 3.12 /opt/azure-cli; \
+    uv pip install --python /opt/azure-cli/bin/python azure-cli; \
+    printf '#!/bin/sh\nexec /opt/azure-cli/bin/python -Im azure.cli "$@"\n' >/usr/local/bin/az; \
+    chmod 0755 /usr/local/bin/az; \
+    az version; \
+    rm -rf /root/.cache/uv /root/.azure; \
+    chmod -R a+rX /opt/azure-cli /opt/uv-python
+
 # 8. Bake christoomey/vim-tmux-navigator for seamless Ctrl-h/j/k/l between Neovim and tmux
 RUN set -eux; \
     mkdir -p /opt/tmux-plugins; \
@@ -183,6 +193,7 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
     && useradd --uid "${USER_UID}" --gid "${USER_GID}" --shell /usr/bin/zsh --create-home "${USERNAME}" \
     && mkdir -p \
          "/home/${USERNAME}/.aws" \
+         "/home/${USERNAME}/.azure" \
          "/home/${USERNAME}/.kube" \
          "/home/${USERNAME}/.ssh" \
          "/home/${USERNAME}/.gnupg" \
@@ -207,7 +218,7 @@ RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
          /etc/devbox/ca \
          /etc/devbox/profile-recipes \
          /usr/local/lib/devbox \
-    && chmod 0700 "/home/${USERNAME}/.ssh" "/home/${USERNAME}/.gnupg" "/home/${USERNAME}/.harness" "/home/${USERNAME}/.junie" "/home/${USERNAME}/.jetbrains-central" \
+    && chmod 0700 "/home/${USERNAME}/.azure" "/home/${USERNAME}/.ssh" "/home/${USERNAME}/.gnupg" "/home/${USERNAME}/.harness" "/home/${USERNAME}/.junie" "/home/${USERNAME}/.jetbrains-central" \
     && chown -R "${USER_UID}:${USER_GID}" "/home/${USERNAME}"
 
 # 10. Install JetBrains Junie CLI & Air CLI (multi-arch: linux-amd64 & linux-arm64) into /home/dev/.local

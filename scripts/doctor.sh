@@ -58,7 +58,7 @@ echo
 echo "2. Core CLI / TUI Toolchain"
 for bin in zsh ezlo nvim starship fzf fd rg bat eza zoxide direnv delta jq yq \
            lazygit glab harness drone air junie junie-sync kubectl kubie k9s stern helm kustomize argocd flux \
-           aws assume session-manager-plugin podman docker podman-tui dive skopeo \
+           aws az assume session-manager-plugin podman docker podman-tui dive skopeo \
            tenv tofu tflint tftui ansible ansible-lint \
            sops age vault op passage \
            xh hurl grpcurl posting \
@@ -159,7 +159,7 @@ fi
 
 echo
 echo "7. Profile Mounts, SSH/GPG Agents, Git Identity & Client Auth"
-for dir in "${HOME}/.aws" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/.harness" "${HOME}/.junie" "${HOME}/.jetbrains-central" "${HOME}/src" "${HOME}/.local/state/devbox"; do
+for dir in "${HOME}/.aws" "${HOME}/.azure" "${HOME}/.kube" "${HOME}/.ssh" "${HOME}/.gnupg" "${HOME}/.harness" "${HOME}/.junie" "${HOME}/.jetbrains-central" "${HOME}/src" "${HOME}/.local/state/devbox"; do
   if [ -d "$dir" ] && [ -w "$dir" ]; then
     ok "writable: $dir"
   else
@@ -199,6 +199,16 @@ if [ -f "${HOME}/.aws/config" ] || [ -n "${AWS_PROFILE:-}" ]; then
   fi
 else
   warn "AWS not configured yet for this profile"
+fi
+
+if [ -f "${HOME}/.azure/azureProfile.json" ]; then
+  if az_sub="$(timeout 8 az account show --query 'name' -o tsv 2>/dev/null)"; then
+    ok "Azure authenticated (subscription: ${az_sub})"
+  else
+    warn "Azure profile present, but session expired or not logged in (run: devbox setup ${DEVBOX_PROFILE:-<client>} azure)"
+  fi
+else
+  warn "Azure CLI not configured yet for this profile"
 fi
 
 if [ -f "${HOME}/.kube/config" ] || [ -n "${KUBECONFIG:-}" ]; then

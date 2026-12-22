@@ -26,7 +26,7 @@ Profile & Lifecycle Commands:
   upgrade <client> [--image <ref>]  Pull remote image (if applicable) and recreate container cleanly
 
 Client Onboarding & Credential Setup:
-  setup <client> all                Guided setup wizard (git, ssh, gitlab, gpg, aws, jira, harness, drone, air, junie)
+  setup <client> all                Guided setup wizard (git, ssh, gitlab, gpg, aws, azure, jira, harness, drone, air, junie)
   setup <client> git [--name "..."] [--email "..."]
                                     Configure client Git name & email
   setup <client> ssh [--from <privkey>] [--host <host>] [--name <id_ed25519>]
@@ -37,6 +37,8 @@ Client Onboarding & Credential Setup:
                                     Import or generate GPG key, enable Git signing, optional GitLab upload
   setup <client> aws [--profile <name>] [--static]
                                     Configure AWS SSO (--use-device-code) or static keys & default profile
+  setup <client> azure [--tenant <id>] [--subscription <id-or-name>]
+                                    Authenticate Azure CLI via device code and optionally set default subscription
   setup <client> jira [--auth basic|bearer]
                                     Save Jira token in profile env (0600) and run `jira init`
   setup <client> harness [--sso] [--api-url <url>] [--account <id>] [--org <id>] [--project <id>] [--profile <name>]
@@ -243,6 +245,7 @@ cmd_profile_new() {
 
   mkdir -p \
     "$pdir/aws" \
+    "$pdir/azure" \
     "$pdir/kube" \
     "$pdir/ssh" \
     "$pdir/gnupg" \
@@ -259,7 +262,7 @@ cmd_profile_new() {
     "$pdir/state/jira" \
     "$pdir/state/granted" \
     "$pdir/state/keyrings"
-  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/state/keyrings"
+  chmod 0700 "$pdir/azure" "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/state/keyrings"
 
   cat >"$pdir/env" <<EOF
 # Client-specific environment for "$name" (loaded via podman --env-file & sourced by zsh)
@@ -391,11 +394,11 @@ cmd_up() {
 
   # Ensure subdirs exist (safe when upgrading profile layout)
   mkdir -p \
-    "$pdir/aws" "$pdir/kube" "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/glab-cli" "$pdir/git" \
+    "$pdir/aws" "$pdir/azure" "$pdir/kube" "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/glab-cli" "$pdir/git" \
     "$pdir/ca" "$pdir/recipes" \
     "$pdir/state/ezlo" "$pdir/state/zsh" "$pdir/state/nvim" \
     "$pdir/state/jira" "$pdir/state/granted" "$pdir/state/keyrings"
-  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/state/keyrings"
+  chmod 0700 "$pdir/azure" "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/state/keyrings"
   [ -f "$pdir/env" ] && chmod 0600 "$pdir/env"
 
   sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
@@ -421,6 +424,7 @@ cmd_up() {
     --env-file "$pdir/env" \
     -v "$pdir/env:/etc/devbox/profile.env:ro" \
     -v "$pdir/aws:/home/dev/.aws" \
+    -v "$pdir/azure:/home/dev/.azure" \
     -v "$pdir/kube:/home/dev/.kube" \
     -v "$pdir/ssh:/home/dev/.ssh" \
     -v "$pdir/gnupg:/home/dev/.gnupg" \
@@ -1362,13 +1366,48 @@ setup_junie() {
   printf '  - Pull skill updates anytime: `junie-sync` (or `devbox setup %s junie --sync`)\n' "$name"
 }
 
+setup_azure() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  pdir="$(profile_dir "$name")"
+  cname="$(container_name "$name")"
+
+  tenant=""
+  subscription=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --tenant)       shift; tenant="${1:-}" ;;
+      --subscription) shift; subscription="${1:-}" ;;
+      *) die "unknown option for setup azure: $1" ;;
+    esac
+    shift
+  done
+
+  mkdir -p "$pdir/azure"
+  chmod 0700 "$pdir/azure"
+
+  set -- az login --use-device-code
+  [ -n "$tenant" ] && set -- "$@" --tenant "$tenant"
+  if [ -t 0 ] && [ -t 1 ]; then
+    podman exec -it --detach-keys="" "$cname" "$@"
+  else
+    podman exec "$cname" "$@"
+  fi
+
+  if [ -n "$subscription" ]; then
+    podman exec "$cname" az account set --subscription "$subscription"
+  fi
+  podman exec "$cname" az account show --query '{name:name, id:id, tenantId:tenantId, user:user.name}' -o table || true
+}
+
 cmd_setup() {
   need_podman
   name="${1:-}"
   validate_profile "$name"
   shift
   target="${1:-}"
-  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|jira|harness|drone|air|junie|all> [options]"
+  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|azure|jira|harness|drone|air|junie|all> [options]"
   shift
 
   case "$target" in
@@ -1377,6 +1416,7 @@ cmd_setup() {
     gitlab)  setup_gitlab "$name" "$@" ;;
     gpg)     setup_gpg "$name" "$@" ;;
     aws)     setup_aws "$name" "$@" ;;
+    azure)   setup_azure "$name" "$@" ;;
     jira)    setup_jira "$name" "$@" ;;
     harness) setup_harness "$name" "$@" ;;
     drone)   setup_drone "$name" "$@" ;;
@@ -1384,20 +1424,21 @@ cmd_setup() {
     junie)   setup_junie "$name" "$@" ;;
     all)
       ensure_running "$name"
-      prompt_yes_no "1/10 Configure Git identity (name & email)?" "y" && setup_git "$name"
-      prompt_yes_no "2/10 Configure SSH key & container ssh-agent?" "y" && setup_ssh "$name"
-      prompt_yes_no "3/10 Configure GitLab CLI (PAT + upload SSH key)?" "y" && setup_gitlab "$name"
-      prompt_yes_no "4/10 Configure GPG key (commit signing + optional GitLab upload)?" "n" && setup_gpg "$name"
-      prompt_yes_no "5/10 Configure AWS SSO / profile?" "y" && setup_aws "$name"
-      prompt_yes_no "6/10 Configure Jira CLI?" "n" && setup_jira "$name"
-      prompt_yes_no "7/10 Configure Harness CLI?" "n" && setup_harness "$name"
-      prompt_yes_no "8/10 Configure Drone CI CLI?" "n" && setup_drone "$name"
-      prompt_yes_no "9/10 Configure JetBrains Air CLI (company Air license OAuth + Junie proxy)?" "n" && setup_air "$name"
-      prompt_yes_no "10/10 Configure JetBrains Junie CLI & company skills repo?" "n" && setup_junie "$name"
+      prompt_yes_no "1/11 Configure Git identity (name & email)?" "y" && setup_git "$name"
+      prompt_yes_no "2/11 Configure SSH key & container ssh-agent?" "y" && setup_ssh "$name"
+      prompt_yes_no "3/11 Configure GitLab CLI (PAT + upload SSH key)?" "y" && setup_gitlab "$name"
+      prompt_yes_no "4/11 Configure GPG key (commit signing + optional GitLab upload)?" "n" && setup_gpg "$name"
+      prompt_yes_no "5/11 Configure AWS SSO / profile?" "y" && setup_aws "$name"
+      prompt_yes_no "6/11 Configure Azure CLI (device-code login)?" "n" && setup_azure "$name"
+      prompt_yes_no "7/11 Configure Jira CLI?" "n" && setup_jira "$name"
+      prompt_yes_no "8/11 Configure Harness CLI?" "n" && setup_harness "$name"
+      prompt_yes_no "9/11 Configure Drone CI CLI?" "n" && setup_drone "$name"
+      prompt_yes_no "10/11 Configure JetBrains Air CLI (company Air license OAuth + Junie proxy)?" "n" && setup_air "$name"
+      prompt_yes_no "11/11 Configure JetBrains Junie CLI & company skills repo?" "n" && setup_junie "$name"
       printf '\nSetup complete! Run `devbox doctor %s` to verify.\n' "$name"
       ;;
     *)
-      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, jira, harness, drone, air, junie, all)"
+      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, azure, jira, harness, drone, air, junie, all)"
       ;;
   esac
 }
@@ -1466,7 +1507,7 @@ cmd_restore() {
   [ -d "$tmpdir/profile" ] || die "invalid backup archive (missing profile/ directory)"
   mkdir -p "$PROFILES_ROOT"
   cp -R "$tmpdir/profile" "$pdir"
-  chmod 0700 "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/state/keyrings" 2>/dev/null || true
+  chmod 0700 "$pdir/azure" "$pdir/ssh" "$pdir/gnupg" "$pdir/harness" "$pdir/junie" "$pdir/jetbrains-central" "$pdir/state/keyrings" 2>/dev/null || true
   [ -f "$pdir/env" ] && chmod 0600 "$pdir/env" 2>/dev/null || true
 
   if [ -f "$tmpdir/src-volume.tar" ]; then

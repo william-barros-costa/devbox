@@ -90,6 +90,7 @@ jobs:
             junie --version
             air --version
             aws --version
+            az version
             /usr/local/lib/devbox/entrypoint.sh sh -c "
               set -eu
               printf smoke-secret | secret-tool store --label=smoke service wire-jbai account ci

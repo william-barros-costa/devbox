@@ -1,0 +1,140 @@
+# Azure CLI (az) dynamic completion specs & DevOps recipes
+
+type az_subscription
+  $ az account list --query '[].[id, name, state]' -o tsv 2>/dev/null
+  cols id name state
+  insert id
+  show name state id
+  cache 5m
+
+type az_resource_group
+  $ az group list --query '[].[name, location]' -o tsv 2>/dev/null
+  cols name location
+  insert name
+  show name location
+  cache 2m
+
+type az_aks_cluster(rg = opt.g)
+  $ az aks list ${rg:+-g "$rg"} --query '[].[name, resourceGroup, kubernetesVersion, location]' -o tsv 2>/dev/null
+  cols name rg version location
+  insert name
+  show name rg version location
+  cache 2m
+
+type az_keyvault(rg = opt.g)
+  $ az keyvault list ${rg:+-g "$rg"} --query '[].[name, resourceGroup, location]' -o tsv 2>/dev/null
+  cols name rg location
+  insert name
+  show name rg location
+  cache 2m
+
+type az_keyvault_secret(vault = opt.vault_name)
+  $ az keyvault secret list --vault-name "$vault" --query '[].[name, attributes.enabled]' -o tsv 2>/dev/null
+  cols name enabled
+  insert name
+  show name enabled
+  cache 1m
+
+type az_acr(rg = opt.g)
+  $ az acr list ${rg:+-g "$rg"} --query '[].[name, loginServer, resourceGroup]' -o tsv 2>/dev/null
+  cols name server rg
+  insert name
+  show name server rg
+  cache 2m
+
+cmd az "Azure CLI"
+  effect read
+  opt -o --output <format> = json | jsonc | yaml | yamlc | table | tsv | none "Output format"
+  opt --subscription <subscription> az_subscription "Target Azure subscription"
+
+cmd az login "Log in to Azure"
+  effect remote
+  opt --use-device-code "Authenticate via device code flow (container-safe)"
+  opt --tenant <tenant> "Azure AD tenant ID or domain"
+
+  recipe "Log in to Azure via device code flow"
+    $ az login --use-device-code
+
+cmd az account "Manage Azure subscriptions"
+  effect read
+
+cmd az account show "Show active Azure subscription details"
+  effect read
+
+  recipe "Show active Azure subscription & signed-in user"
+    $ az account show --query '{name:name, id:id, tenantId:tenantId, user:user.name}' -o table
+
+cmd az account list "List available Azure subscriptions"
+  effect read
+
+  recipe "List all Azure subscriptions as a table"
+    $ az account list -o table
+
+cmd az account set "Set active Azure subscription"
+  effect write
+  opt -s --subscription <subscription> az_subscription "Subscription ID or name"
+
+  recipe "Switch active Azure subscription"
+    $ az account set --subscription <subscription>
+    arg <subscription> az_subscription
+
+cmd az group "Manage Azure resource groups"
+  effect read
+
+cmd az group list "List Azure resource groups"
+  effect read
+
+cmd az aks "Manage Azure Kubernetes Service (AKS) clusters"
+  effect read
+
+cmd az aks list "List AKS clusters"
+  effect read
+  opt -g --resource-group <rg> az_resource_group "Resource group"
+
+cmd az aks get-credentials "Merge AKS kubeconfig credentials into ~/.kube/config"
+  effect write
+  opt -g --resource-group <rg> az_resource_group "Resource group"
+  opt -n --name <cluster> az_aks_cluster "AKS cluster name"
+  opt --admin "Fetch cluster administrator credentials"
+  opt --overwrite-existing "Overwrite existing kubeconfig context"
+
+  recipe "Fetch kubeconfig for an AKS cluster"
+    $ az aks get-credentials -g <rg> -n <cluster>
+    arg <rg> az_resource_group
+    arg <cluster> az_aks_cluster(rg = arg.rg)
+
+cmd az acr "Manage Azure Container Registries"
+  effect read
+
+cmd az acr login "Log in to an Azure Container Registry"
+  effect remote
+  opt -n --name <acr> az_acr "ACR name"
+  opt --expose-token "Output ACR access token (for podman login)"
+
+  recipe "Log in to ACR using podman via exposed token"
+    $ az acr login -n <acr> --expose-token
+    arg <acr> az_acr
+
+cmd az keyvault "Manage Azure Key Vaults and secrets"
+  effect read
+
+cmd az keyvault secret "Manage Key Vault secrets"
+  effect read
+
+cmd az keyvault secret list "List secrets in a Key Vault"
+  effect read
+  opt --vault-name <vault> az_keyvault "Key Vault name"
+
+  recipe "List secrets in an Azure Key Vault"
+    $ az keyvault secret list --vault-name <vault> -o table
+    arg <vault> az_keyvault
+
+cmd az keyvault secret show "Read a secret value from a Key Vault"
+  effect read
+  opt --vault-name <vault> az_keyvault "Key Vault name"
+  opt -n --name <secret> az_keyvault_secret "Secret name"
+
+  recipe "Read a secret from an Azure Key Vault"
+    $ az keyvault secret show --vault-name <vault> -n <secret> --query value -o tsv
+    arg <vault> az_keyvault
+    arg <secret> az_keyvault_secret(vault = arg.vault)

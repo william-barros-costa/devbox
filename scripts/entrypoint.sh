@@ -59,6 +59,9 @@ EOF
   fi
 fi
 
+if [ -d "${HOME}/.azure" ]; then
+  chmod 0700 "${HOME}/.azure" 2>/dev/null || true
+fi
 if [ -d "${HOME}/.harness" ]; then
   chmod 0700 "${HOME}/.harness" 2>/dev/null || true
 fi

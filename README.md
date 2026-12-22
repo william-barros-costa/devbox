@@ -83,7 +83,7 @@ Checks terminal rendering, all CLI/TUI tools, 9 Neovim LSPs, `ezlo check`, `podm
 | `devbox attach <client>` | Attach to `tmux` inside `devbox-<client>` |
 | `devbox exec <client> -- <cmd...>` | Run a command outside `tmux` (e.g., `devbox exec acme -- cha https://...`) |
 | `devbox upgrade <client> [--image <ref>]` | Pull latest image and recreate container cleanly (use a dated tag to roll back) |
-| `devbox setup <client> <all\|git\|ssh\|gitlab\|gpg\|aws\|jira\|harness\|drone\|air\|junie>` | Configure Git, SSH, GitLab, GPG, AWS SSO, Jira, Harness, Drone, JetBrains Air CLI, and Junie (+ Bitbucket skills sync) |
+| `devbox setup <client> <all\|git\|ssh\|gitlab\|gpg\|aws\|azure\|jira\|harness\|drone\|air\|junie>` | Configure Git, SSH, GitLab, GPG, AWS SSO, Azure CLI, Jira, Harness, Drone, JetBrains Air CLI, and Junie (+ Bitbucket skills sync) |
 | `devbox doctor <client> [--tls <url>] [--visual]` | Run automated environment, TLS, Podman, and auth checks |
 | `devbox backup <client> [file.tar.gz]` | Archive profile configs (plus macOS named `src` volume) |
 | `devbox restore <client> <file.tar.gz>` | Restore a client backup on a new laptop |
@@ -155,7 +155,7 @@ Designed with **zero `AltGr` (`[` `]` `{` `}`) or dead-key chords** across Kitty
 | **Files & Search** | `fd`, `rg`, `bat`, `eza` | `yazi` (`y` wrapper cds on exit) |
 | **Git, GitLab & CI/CD** | `git`, `delta`, `glab`, `harness`, `drone` (`drone lint`/`fmt`) | `lazygit`, `glab ci view`, `harness ... --ui` |
 | **Kubernetes & GitOps** | `kubectl` (`k`), `kubie` (`kc`/`kn`), `stern`, `helm`, `kustomize`, `argocd`, `flux` | `k9s` |
-| **AWS** | `aws` CLI v2, `granted` (`assume`), `session-manager-plugin` | — |
+| **AWS & Azure** | `aws` CLI v2, `granted` (`assume`), `session-manager-plugin`, `az` (Azure CLI) | — |
 | **Podman / OCI** | `podman` / `docker` (`podman-remote`), `skopeo` | `podman-tui` (`pt`), `dive` |
 | **IaC & Config Mgmt** | `tenv` (`tofu` pre-seeded / `terraform` / `terragrunt`), `tflint`, `ansible`, `ansible-lint` | `tftui` |
 | **Secrets & Auth** | `sops`, `age`, `vault`, `op` (1Password), `passage` | — |

@@ -73,7 +73,7 @@ local function surround_selection()
 end
 map("v", "<leader>sw", surround_selection, { desc = "Surround visual selection" })
 
--- Replace visually selected text across file (escapes regex metacharacters, slashes & UTF-8 via \V)
+-- Replace visually selected text across file (interactive prompt; never auto-executes)
 map("x", "<leader>r", function()
   local m = vim.fn.mode()
   if m ~= "v" and m ~= "V" and m ~= "\22" then
@@ -84,13 +84,29 @@ map("x", "<leader>r", function()
   if selected == "" then
     return
   end
-  local escaped = vim.fn.escape(selected, [[/\]]):gsub("\r", [[\r]]):gsub("\n", [[\n]])
+
   local esc = vim.api.nvim_replace_termcodes("<Esc>", true, false, true)
-  local left2 = vim.api.nvim_replace_termcodes("<Left><Left>", true, false, true)
+  vim.api.nvim_feedkeys(esc, "nx", false)
+
+  local preview = selected:gsub("\n", "\\n")
+  if #preview > 40 then
+    preview = preview:sub(1, 37) .. "..."
+  end
+
   vim.schedule(function()
-    vim.api.nvim_feedkeys(esc, "nx", false)
-    vim.api.nvim_feedkeys(":%s/\\V" .. escaped .. "//g", "n", true)
-    vim.api.nvim_feedkeys(left2, "n", false)
+    vim.ui.input({ prompt = 'Replace "' .. preview .. '" with: ' }, function(replacement)
+      if replacement == nil then
+        return
+      end
+      local pat = vim.fn.escape(selected, [[/\]]):gsub("\r", [[\r]]):gsub("\n", [[\n]])
+      local rep = vim.fn.escape(replacement, [[/\&~]]):gsub("\r", [[\r]]):gsub("\n", [[\n]])
+      local ok, err = pcall(vim.cmd, string.format("%%s/\\V%s/%s/g", pat, rep))
+      if ok then
+        vim.cmd("nohlsearch")
+      else
+        vim.notify(tostring(err), vim.log.levels.WARN)
+      end
+    end)
   end)
 end, { desc = "Replace selected text globally" })
 
