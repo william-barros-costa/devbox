@@ -51,6 +51,8 @@ Client Onboarding & Credential Setup:
                                     Authenticate JetBrains Air CLI (auto-opens host browser or imports session) and connect Junie
   setup <client> junie [--air] [--repo <bitbucket-url>] [--auth-token] [--sync] [--run-installer]
                                     Configure Junie CLI auth (Air or direct) and clone/sync company skills & extensions repo
+  setup <client> repos [add|sources|list|remove ...]
+                                    Register Git hosts (Bitbucket, GitHub, GitLab, Azure DevOps, static) for `git clone` ezlo SSH suggestions
 
 Corporate & Portability Commands:
   doctor <client> [--tls <url>] [--visual]
@@ -1539,13 +1541,29 @@ setup_kube() {
   fi
 }
 
+setup_repos() {
+  name="$1"
+  shift
+  ensure_running "$name"
+  cname="$(container_name "$name")"
+
+  if [ "$#" -eq 0 ]; then
+    set -- add
+  fi
+  if [ -t 0 ] && [ -t 1 ]; then
+    podman exec -it --detach-keys="" "$cname" devbox-repos "$@"
+  else
+    podman exec "$cname" devbox-repos "$@"
+  fi
+}
+
 cmd_setup() {
   need_podman
   name="${1:-}"
   validate_profile "$name"
   shift
   target="${1:-}"
-  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|azure|kube|jira|harness|drone|air|junie|all> [options]"
+  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|azure|kube|jira|harness|drone|air|junie|repos|all> [options]"
   shift
 
   case "$target" in
@@ -1561,6 +1579,7 @@ cmd_setup() {
     drone)   setup_drone "$name" "$@" ;;
     air)     setup_air "$name" "$@" ;;
     junie)   setup_junie "$name" "$@" ;;
+    repos)   setup_repos "$name" "$@" ;;
     all)
       ensure_running "$name"
       prompt_yes_no "1/12 Configure Git identity (name & email)?" "y" && setup_git "$name"
@@ -1578,7 +1597,7 @@ cmd_setup() {
       printf '\nSetup complete! Run `devbox doctor %s` to verify.\n' "$name"
       ;;
     *)
-      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, azure, kube, jira, harness, drone, air, junie, all)"
+      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, azure, kube, jira, harness, drone, air, junie, repos, all)"
       ;;
   esac
 }

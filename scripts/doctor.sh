@@ -57,7 +57,7 @@ fi
 echo
 echo "2. Core CLI / TUI Toolchain"
 for bin in zsh ezlo nvim starship fzf fd rg bat eza zoxide direnv delta jq yq \
-           lazygit glab harness drone air junie junie-sync kubectl kubie kubelogin k9s stern helm kustomize argocd flux \
+           lazygit glab devbox-repos harness drone air junie junie-sync kubectl kubie kubelogin k9s stern helm kustomize argocd flux \
            aws az assume session-manager-plugin podman docker podman-tui dive skopeo \
            tenv tofu tflint tftui ansible ansible-lint \
            sops age vault op passage \

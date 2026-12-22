@@ -1,4 +1,18 @@
-# GitLab CLI (glab) completion specs & recipes
+# GitLab CLI (glab) & multi-host Git SSH repo (`devbox-repos`) completion specs & recipes
+
+type git_ssh_repo
+  $ devbox-repos list 2>/dev/null
+  cols url repo source desc
+  insert url
+  show source repo desc
+  cache 5m
+
+type devbox_repo_source
+  $ devbox-repos sources 2>/dev/null | awk -F'\t' 'NF>=3{print $1 "\t" $2 "\t" $3}'
+  cols name kind detail
+  insert name
+  show name kind detail
+  cache 10s
 
 type gitlab_repo
   $ glab api 'projects?membership=true&simple=true&per_page=100&order_by=last_activity_at' 2>/dev/null | jq -r '.[] | [.ssh_url_to_repo, .path_with_namespace, ((.description // "") | gsub("[\r\n\t]+"; " "))] | @tsv'
@@ -119,14 +133,47 @@ cmd glab ci retry "Retry a failed CI job"
     $ glab ci retry <job_id>
     arg <job_id> glab_ci_job:failed
 
-cmd git clone "Clone a repository (with live GitLab SSH repo suggestions)"
+cmd git clone "Clone a repository via SSH (auto-discovers repos across configured Git hosts)"
   effect write
-  arg <repository> gitlab_repo
+  arg <repository> git_ssh_repo
   arg [directory] dir
 
-  recipe "Fuzzy-clone a GitLab repository (SSH)"
+  recipe "Fuzzy-clone an accessible Git repository via SSH"
     $ git clone <repo>
-    arg <repo> gitlab_repo
+    arg <repo> git_ssh_repo
+
+cmd devbox-repos "Manage Git hosts for git clone SSH repo discovery in ezlo"
+  effect read
+
+cmd devbox-repos add "Register a Git host (Bitbucket, GitHub, GitLab, Azure DevOps, or static URLs)"
+  effect write
+  opt --type <kind> = bitbucket-server | bitbucket-cloud | github | gitlab | azure-devops | static "Git host type"
+  opt --name <label> "Short source label shown in ezlo"
+  opt --url <url> "Host base URL or Azure DevOps org URL"
+  opt --workspace <ws> "Bitbucket Cloud workspace"
+  opt --username <user> "Optional username (Basic auth)"
+
+  recipe "Add a new Git host source interactively for git clone discovery"
+    $ devbox-repos add
+
+cmd devbox-repos sources "List configured Git host sources for this profile"
+  effect read
+
+cmd devbox-repos list "List all discovered SSH repo URLs across configured Git hosts"
+  effect read
+  opt --no-auto "Skip auto-detected glab/harness CLIs"
+  opt --debug "Show fetch errors on stderr"
+
+  recipe "Preview all discovered SSH repos (with debug errors)"
+    $ devbox-repos list --debug
+
+cmd devbox-repos remove "Remove a configured Git host source"
+  effect write
+  arg <source> devbox_repo_source
+
+  recipe "Remove a Git host source from git clone discovery"
+    $ devbox-repos remove <source>
+    arg <source> devbox_repo_source
 
 cmd glab repo "Work with GitLab repositories"
   effect read
