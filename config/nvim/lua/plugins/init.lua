@@ -35,6 +35,75 @@ return {
         dashboard.button("e", "󰙅  File explorer (Yazi)", "<cmd>Yazi cwd<CR>"),
         dashboard.button("q", "󰅚  Quit", "<cmd>qa<CR>"),
       }
+
+      local ok_devicons, devicons = pcall(require, "nvim-web-devicons")
+      local function recent_files_buttons()
+        local items = {}
+        local seen = {}
+        local count = 0
+        for _, fn in ipairs(vim.v.oldfiles or {}) do
+          if count >= 10 then
+            break
+          end
+          if
+            not seen[fn]
+            and vim.fn.filereadable(fn) == 1
+            and not fn:match("/%.git/")
+            and not fn:match("COMMIT_EDITMSG$")
+          then
+            seen[fn] = true
+            local short = vim.fn.fnamemodify(fn, ":~:.")
+            if #short > 42 then
+              short = "…" .. short:sub(-41)
+            end
+            local icon = "󰈔"
+            if ok_devicons then
+              icon = devicons.get_icon(vim.fn.fnamemodify(fn, ":t"), vim.fn.fnamemodify(fn, ":e"), { default = true })
+                or icon
+            end
+            local sc = tostring(count)
+            table.insert(items, dashboard.button(sc, icon .. "  " .. short, "<cmd>edit " .. vim.fn.fnameescape(fn) .. "<CR>"))
+            count = count + 1
+          end
+        end
+        if #items == 0 then
+          table.insert(items, {
+            type = "text",
+            val = "No recent files yet",
+            opts = { position = "center", hl = "Comment" },
+          })
+        end
+        return items
+      end
+
+      local recent_section = {
+        type = "group",
+        val = {
+          {
+            type = "text",
+            val = "Recent Files (0-9)",
+            opts = { position = "center", hl = "SpecialComment" },
+          },
+          { type = "padding", val = 1 },
+          {
+            type = "group",
+            val = recent_files_buttons,
+            opts = { spacing = 0 },
+          },
+        },
+      }
+
+      dashboard.config.layout = {
+        { type = "padding", val = 1 },
+        dashboard.section.header,
+        { type = "padding", val = 1 },
+        dashboard.section.buttons,
+        { type = "padding", val = 1 },
+        recent_section,
+        { type = "padding", val = 1 },
+        dashboard.section.footer,
+      }
+
       alpha.setup(dashboard.opts)
     end,
   },
@@ -206,14 +275,21 @@ return {
       set({ "n", "x" }, "<leader>sa", mc.matchAllAddCursors, { desc = "Multicursor: match all" })
       set("n", "<leader>sal", mc.alignCursors, { desc = "Multicursor: align cursors" })
 
-      -- Esc clears multicursors when active, otherwise clears search highlight
-      set({ "n", "x" }, "<Esc>", function()
+      -- Esc clears multicursors / search highlight in Normal mode, and ALWAYS exits Visual mode
+      set("n", "<Esc>", function()
         if mc.hasCursors() then
           mc.clearCursors()
         else
           vim.cmd("nohlsearch")
         end
       end, { desc = "Clear multicursors / search highlight" })
+
+      set("x", "<Esc>", function()
+        if mc.hasCursors() then
+          mc.clearCursors()
+        end
+        return "<Esc>"
+      end, { expr = true, desc = "Clear multicursors & exit visual mode" })
 
       local hl = vim.api.nvim_set_hl
       hl(0, "MultiCursorCursor", { reverse = true })
@@ -226,6 +302,7 @@ return {
   {
     "nvim-telescope/telescope.nvim",
     dependencies = { "nvim-lua/plenary.nvim" },
+    cmd = "Telescope",
     keys = {
       { "<C-p>", "<cmd>Telescope git_files<CR>", desc = "Find git files" },
       { "<leader>ff", "<cmd>Telescope find_files<CR>", desc = "Find files" },

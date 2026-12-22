@@ -21,6 +21,7 @@ opt.ignorecase = true
 opt.smartcase = true
 opt.incsearch = true
 opt.hlsearch = true
+opt.inccommand = "nosplit"
 
 opt.splitright = true
 opt.splitbelow = true

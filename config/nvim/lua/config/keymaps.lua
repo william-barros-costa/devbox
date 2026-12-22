@@ -73,6 +73,21 @@ local function surround_selection()
 end
 map("v", "<leader>sw", surround_selection, { desc = "Surround visual selection" })
 
+-- Replace visually selected text across file (escapes regex metacharacters, slashes & gremlins via \V)
+map("x", "<leader>r", function()
+  local saved_reg = vim.fn.getreg("v")
+  local saved_type = vim.fn.getregtype("v")
+  vim.cmd('noau normal! "vy')
+  local selected = vim.fn.getreg("v")
+  vim.fn.setreg("v", saved_reg, saved_type)
+  if selected == "" then
+    return
+  end
+  local escaped = vim.fn.escape(selected, [[/\]]):gsub("\r", [[\r]]):gsub("\n", [[\n]])
+  local left2 = vim.api.nvim_replace_termcodes("<Left><Left>", true, false, true)
+  vim.api.nvim_feedkeys(":%s/\\V" .. escaped .. "//g" .. left2, "ni", false)
+end, { desc = "Replace selected text globally" })
+
 -- Floating lazygit popup (Telescope-style rounded window; real PTY for GPG/SSH prompts)
 local function open_floating_lazygit()
   local width = math.floor(vim.o.columns * 0.92)
