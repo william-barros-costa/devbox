@@ -30,11 +30,11 @@ esac
 
 [ -n "$url" ] || exit 0
 
-# Persist last URL (0600) both locally and in the host-mounted profile state dir
-# so `devbox setup <client> air` can auto-open it directly in the host browser.
+# Persist last URL (0600) both locally and atomically in the host-mounted profile state dir
+# so `devbox attach` / `devbox setup` can auto-bridge OAuth callbacks and open the host browser.
 ( umask 077 && printf '%s\n' "$url" >"${LAST_FILE}" ) 2>/dev/null || true
 if [ -d "${HOME}/.local/state/devbox" ]; then
-  ( umask 077 && printf '%s\n' "$url" >"${STATE_URL_FILE}" ) 2>/dev/null || true
+  ( umask 077 && printf '%s\n' "$url" >"${STATE_URL_FILE}.tmp" && mv -f "${STATE_URL_FILE}.tmp" "${STATE_URL_FILE}" ) 2>/dev/null || true
 fi
 
 # Copy clean single-line URL to host clipboard via OSC 52 (write-only; safe with Kitty clipboard_control)

@@ -41,8 +41,8 @@ Client Onboarding & Credential Setup:
                                     Authenticate Azure CLI via device code and set default subscription
   setup <client> kube [--aks|--eks|--from <file>] [--rg <rg>] [--cluster <name>] [--region <region>] [--profile <aws>] [--admin] [--kubelogin]
                                     Generate or import kubeconfig (Azure AKS, AWS EKS, or local file) into profile ~/.kube
-  setup <client> jira [--auth basic|bearer]
-                                    Save Jira token in profile env (0600) and run `jira init`
+  setup <client> jira [--auth basic|bearer] [--url <url>] [--user <email>] [--mcp-only] [--no-mcp]
+                                    Configure Jira CLI and/or Junie Jira MCP server (`mcp-atlassian` in ~/.junie/mcp/mcp.json)
   setup <client> harness [--sso] [--api-url <url>] [--account <id>] [--org <id>] [--project <id>] [--profile <name>]
                                     Configure Harness CLI 3.0 (interactive TUI/SSO or token flags)
   setup <client> drone [--server <url>]
@@ -529,11 +529,47 @@ cmd_attach() {
   name="${1:-}"
   validate_profile "$name"
   ensure_running "$name"
+  pdir="$(profile_dir "$name")"
   cname="$(container_name "$name")"
-  exec podman exec -it --detach-keys="" \
+
+  # Auto-open container xdg-open/$BROWSER URLs on the host and bridge any macOS localhost OAuth callbacks
+  watcher_pidfile="$pdir/state/url-watcher.pid"
+  bridge_pidfile="$pdir/state/oauth-bridge.pid"
+  started_watcher=0
+  if [ -d "$pdir/state" ]; then
+    existing_wpid=""
+    [ -f "$watcher_pidfile" ] && existing_wpid="$(cat "$watcher_pidfile" 2>/dev/null || true)"
+    if [ -z "$existing_wpid" ] || ! kill -0 "$existing_wpid" 2>/dev/null; then
+      rm -f "$pdir/state/open-url" "$pdir/state/open-url.processing"
+      start_host_url_watcher "$pdir" "$cname" "$bridge_pidfile" &
+      wpid=$!
+      printf '%s\n' "$wpid" >"$watcher_pidfile"
+      started_watcher=1
+    fi
+  fi
+
+  cleanup_attach() {
+    if [ "$started_watcher" -eq 1 ]; then
+      [ -n "${wpid:-}" ] && kill "$wpid" 2>/dev/null || true
+      rm -f "$watcher_pidfile"
+      if [ -f "$bridge_pidfile" ]; then
+        bpid="$(cat "$bridge_pidfile" 2>/dev/null || true)"
+        [ -n "$bpid" ] && kill "$bpid" 2>/dev/null || true
+        rm -f "$bridge_pidfile"
+      fi
+      podman exec "$cname" pkill -f "devbox-air-bridge" >/dev/null 2>&1 || true
+    fi
+  }
+  trap cleanup_attach EXIT INT TERM
+
+  rc=0
+  podman exec -it --detach-keys="" \
     -e "TERM=${TERM:-xterm-kitty}" \
     -e "COLORTERM=truecolor" \
-    "$cname" tmux new-session -A -s main
+    "$cname" tmux new-session -A -s main || rc=$?
+  cleanup_attach
+  trap - EXIT INT TERM
+  return "$rc"
 }
 
 cmd_exec() {
@@ -902,16 +938,32 @@ setup_jira() {
 
   auth_type=""
   jira_token=""
+  jira_url=""
+  jira_user=""
+  confluence_url=""
+  run_cli="yes"
+  run_mcp="auto"
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --auth)  shift; auth_type="${1:-}" ;;
-      --token) shift; jira_token="${1:-}" ;;
+      --auth)           shift; auth_type="${1:-}" ;;
+      --token)          shift; jira_token="${1:-}" ;;
+      --url)            shift; jira_url="${1:-}" ;;
+      --user)           shift; jira_user="${1:-}" ;;
+      --confluence-url) shift; confluence_url="${1:-}" ;;
+      --mcp-only)       run_cli="no"; run_mcp="yes" ;;
+      --no-mcp)         run_mcp="no" ;;
       *) die "unknown option for setup jira: $1" ;;
     esac
     shift
   done
 
   [ -n "$auth_type" ]  || auth_type="$(prompt_val "Jira auth type (basic = Jira Cloud API token, bearer = Data Center PAT)" "basic")"
+  [ -n "$jira_token" ] || jira_token="$(read_env_var "$pdir/env" "JIRA_API_TOKEN")"
+  if [ -n "$jira_token" ] && [ -t 0 ]; then
+    if ! prompt_yes_no "Reuse existing JIRA_API_TOKEN saved in profile env?" "y"; then
+      jira_token=""
+    fi
+  fi
   [ -n "$jira_token" ] || jira_token="$(prompt_secret "Jira API Token / PAT")"
   [ -n "$jira_token" ] || die "Jira token cannot be empty"
 
@@ -921,18 +973,120 @@ setup_jira() {
     set_env_var "$pdir/env" "JIRA_AUTH_TYPE" "bearer"
   fi
 
-  printf 'Saved Jira credentials in %s/env (mode 0600). Running `jira init`...\n' "$pdir"
-  if [ "$auth_type" = "bearer" ]; then
-    podman exec -it --detach-keys="" \
-      -e "JIRA_API_TOKEN=${jira_token}" \
-      -e "JIRA_AUTH_TYPE=bearer" \
-      -e "JIRA_CONFIG_FILE=/home/dev/.local/state/devbox/jira/config.yml" \
-      "$cname" jira init
-  else
-    podman exec -it --detach-keys="" \
-      -e "JIRA_API_TOKEN=${jira_token}" \
-      -e "JIRA_CONFIG_FILE=/home/dev/.local/state/devbox/jira/config.yml" \
-      "$cname" jira init
+  if [ "$run_cli" = "yes" ]; then
+    printf 'Saved Jira credentials in %s/env (mode 0600). Running `jira init`...\n' "$pdir"
+    if [ "$auth_type" = "bearer" ]; then
+      podman exec -it --detach-keys="" \
+        -e "JIRA_API_TOKEN=${jira_token}" \
+        -e "JIRA_AUTH_TYPE=bearer" \
+        -e "JIRA_CONFIG_FILE=/home/dev/.local/state/devbox/jira/config.yml" \
+        "$cname" jira init
+    else
+      podman exec -it --detach-keys="" \
+        -e "JIRA_API_TOKEN=${jira_token}" \
+        -e "JIRA_CONFIG_FILE=/home/dev/.local/state/devbox/jira/config.yml" \
+        "$cname" jira init
+    fi
+  fi
+
+  if [ "$run_mcp" = "auto" ]; then
+    if [ -t 0 ] && prompt_yes_no "Configure Jira MCP server for Junie (~/.junie/mcp/mcp.json)?" "y"; then
+      run_mcp="yes"
+    else
+      run_mcp="no"
+    fi
+  fi
+
+  if [ "$run_mcp" = "yes" ]; then
+    # Auto-detect URL & email from jira-cli config.yml if already initialized
+    jira_cfg="$pdir/state/jira/config.yml"
+    if [ -z "$jira_url" ] && [ -f "$jira_cfg" ]; then
+      jira_url="$(awk '/^server:[[:space:]]*/{sub(/^server:[[:space:]]*/, ""); gsub(/^["'\'']|["'\'']$/, ""); print; exit}' "$jira_cfg" 2>/dev/null || true)"
+    fi
+    if [ -z "$jira_user" ] && [ -f "$jira_cfg" ]; then
+      jira_user="$(awk '/^login:[[:space:]]*/{sub(/^login:[[:space:]]*/, ""); gsub(/^["'\'']|["'\'']$/, ""); print; exit}' "$jira_cfg" 2>/dev/null || true)"
+    fi
+
+    [ -n "$jira_url" ] || jira_url="$(prompt_val "Jira base URL (e.g. https://your-org.atlassian.net)" "")"
+    [ -n "$jira_url" ] || die "Jira URL is required for MCP setup"
+    if [ "$auth_type" != "bearer" ]; then
+      [ -n "$jira_user" ] || jira_user="$(prompt_val "Jira account email (JIRA_USERNAME)" "")"
+      [ -n "$jira_user" ] || die "Jira email is required for Jira Cloud MCP auth"
+    fi
+    if [ -z "$confluence_url" ] && [ -t 0 ]; then
+      confluence_url="$(prompt_val "Optional Confluence base URL (leave blank for Jira only)" "")"
+    fi
+
+    mkdir -p "$pdir/junie/mcp"
+    chmod 0700 "$pdir/junie" "$pdir/junie/mcp"
+
+    podman exec -i \
+      -e "MCP_JIRA_URL=${jira_url}" \
+      -e "MCP_JIRA_AUTH=${auth_type}" \
+      -e "MCP_JIRA_USER=${jira_user}" \
+      -e "MCP_JIRA_TOKEN=${jira_token}" \
+      -e "MCP_CONFLUENCE_URL=${confluence_url}" \
+      "$cname" python3 - <<'PY'
+import json, os, shutil
+from pathlib import Path
+
+mcp_file = Path.home() / ".junie/mcp/mcp.json"
+mcp_file.parent.mkdir(parents=True, exist_ok=True)
+data = {}
+if mcp_file.is_file():
+    try:
+        data = json.loads(mcp_file.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+if not isinstance(data, dict):
+    data = {}
+servers = data.setdefault("mcpServers", {})
+if not isinstance(servers, dict):
+    servers = {}
+    data["mcpServers"] = servers
+
+has_bin = shutil.which("mcp-atlassian") is not None
+cmd = "mcp-atlassian" if has_bin else "uvx"
+args = [] if has_bin else ["mcp-atlassian"]
+
+env = {
+    "JIRA_URL": os.environ["MCP_JIRA_URL"],
+    "SSL_CERT_FILE": "/home/dev/.local/state/devbox/ca-bundle.pem",
+    "REQUESTS_CA_BUNDLE": "/home/dev/.local/state/devbox/ca-bundle.pem",
+}
+auth = os.environ.get("MCP_JIRA_AUTH", "basic")
+token = os.environ["MCP_JIRA_TOKEN"]
+user = os.environ.get("MCP_JIRA_USER", "")
+if auth == "bearer":
+    env["JIRA_PERSONAL_TOKEN"] = token
+else:
+    env["JIRA_USERNAME"] = user
+    env["JIRA_API_TOKEN"] = token
+
+conf_url = os.environ.get("MCP_CONFLUENCE_URL", "").strip()
+if conf_url:
+    env["CONFLUENCE_URL"] = conf_url
+    if auth == "bearer":
+        env["CONFLUENCE_PERSONAL_TOKEN"] = token
+    else:
+        env["CONFLUENCE_USERNAME"] = user
+        env["CONFLUENCE_API_TOKEN"] = token
+
+servers["jira"] = {"command": cmd, "args": args, "env": env}
+
+tmp = mcp_file.with_suffix(".tmp")
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, mcp_file)
+print(f"Configured Junie Jira MCP ({cmd}) in {mcp_file} (mode 0600).")
+PY
+    chmod 0600 "$pdir/junie/mcp/mcp.json" 2>/dev/null || true
+    printf '\nJira MCP ready for Junie in "%s"!\n' "$name"
+    printf '  - Open/restart Junie (`<Space>jj` or `junie`), run `/mcp` to verify `jira` is connected,\n'
+    printf '    then ask: "Show my open Jira tickets".\n'
   fi
 }
 
@@ -1030,6 +1184,34 @@ setup_drone() {
   podman exec -e "DRONE_SERVER=${d_server}" -e "DRONE_TOKEN=${d_token}" "$cname" drone info || true
 }
 
+start_host_url_watcher() {
+  w_pdir="$1"
+  w_cname="$2"
+  w_bpidfile="$3"
+  url_file="$w_pdir/state/open-url"
+  proc_file="$w_pdir/state/open-url.processing"
+  while true; do
+    if [ -s "$url_file" ]; then
+      if mv -f "$url_file" "$proc_file" 2>/dev/null; then
+        w_url="$(cat "$proc_file" 2>/dev/null | tr -d '\r\n')"
+        rm -f "$proc_file"
+        if [ -n "$w_url" ]; then
+          if [ -f "$w_bpidfile" ]; then
+            old_bpid="$(cat "$w_bpidfile" 2>/dev/null || true)"
+            [ -n "$old_bpid" ] && kill "$old_bpid" 2>/dev/null || true
+            rm -f "$w_bpidfile"
+          fi
+          if start_macos_oauth_bridge "$w_cname" "$w_url" "$w_bpidfile"; then
+            [ -f "$w_bpidfile" ] && sleep 1
+          fi
+          open_host_url "$w_url"
+        fi
+      fi
+    fi
+    sleep 1
+  done
+}
+
 start_macos_oauth_bridge() {
   cname="$1"
   url="$2"
@@ -1048,11 +1230,10 @@ print(m.group(1) if m else "")
 ' "$url" 2>/dev/null || true)"
   [ -n "$cb_port" ] || return 0
 
-  # Case 1: Host 127.0.0.1:<cb_port> is free (port not published by Podman, e.g. ephemeral port).
-  # Relay the browser callback from macOS host into the container loopback via podman exec curl.
-  # Case 2: Host 127.0.0.1:<cb_port> is in use (published by Podman -p 127.0.0.1:19515:19515).
-  # Start a container-side TCP bridge from <container-eth0>:<cb_port> -> 127.0.0.1:<cb_port>
-  # in case the CLI only bound container loopback 127.0.0.1 instead of 0.0.0.0.
+  # Case 1: Host 127.0.0.1:<cb_port> is free (port not published by Podman, e.g. ephemeral OAuth/MCP port).
+  # Relay GET/POST browser callbacks (preserving status, Location redirects & Content-Type) into container loopback.
+  # Case 2: Host 127.0.0.1:<cb_port> is in use (published by Podman -p 127.0.0.1:<port>:<port>).
+  # Start a container-side TCP bridge from <container-eth0>:<cb_port> -> 127.0.0.1:<cb_port>.
   if python3 -c '
 import socket, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1064,44 +1245,70 @@ finally:
     s.close()
 ' "$cb_port" 2>/dev/null; then
     python3 - "$cname" "$cb_port" <<'PY' >/dev/null 2>&1 &
-import http.server, subprocess, sys
+import http.server, subprocess, sys, time
 
 cname, port = sys.argv[1], int(sys.argv[2])
-done = False
+deadline = time.time() + 180
 
 class Relay(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        global done
+    def _forward(self, method):
+        global deadline
         if self.path == "/favicon.ico":
             self.send_response(404)
             self.end_headers()
             return
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        req_body = self.rfile.read(length) if length > 0 else b""
         target = f"http://127.0.0.1:{port}{self.path}"
-        res = subprocess.run(
-            ["podman", "exec", cname, "curl", "-sS", "--max-time", "10", "-w", "\n%{http_code}", target],
-            capture_output=True,
-        )
+        cmd = ["podman", "exec", "-i", cname, "curl", "-sS", "-i", "--max-time", "15", "-X", method]
+        ctype = self.headers.get("Content-Type")
+        if ctype:
+            cmd += ["-H", f"Content-Type: {ctype}"]
+        if req_body:
+            cmd += ["--data-binary", "@-"]
+        cmd.append(target)
+        res = subprocess.run(cmd, input=req_body, capture_output=True)
         raw = res.stdout
-        if b"\n" in raw:
-            body, code_b = raw.rsplit(b"\n", 1)
-            code = int(code_b) if code_b.isdigit() else 200
-        else:
-            body, code = raw or b"OAuth callback forwarded to devbox.", 200
+        code = 200
+        resp_headers = {}
+        body = raw
+        if b"\r\n\r\n" in raw:
+            head, body = raw.split(b"\r\n\r\n", 1)
+            lines = head.decode("iso-8859-1", errors="replace").split("\r\n")
+            if lines and " " in lines[0]:
+                parts = lines[0].split(" ", 2)
+                if len(parts) >= 2 and parts[1].isdigit():
+                    code = int(parts[1])
+            for hl in lines[1:]:
+                if ":" in hl:
+                    k, v = hl.split(":", 1)
+                    kl = k.strip().lower()
+                    if kl in ("content-type", "location", "set-cookie"):
+                        resp_headers[k.strip()] = v.strip()
         self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        if not any(k.lower() == "content-type" for k in resp_headers):
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+        for k, v in resp_headers.items():
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        done = True
+        # Stay alive briefly for any follow-up redirect (/success, etc.)
+        deadline = min(deadline, time.time() + 12)
+
+    def do_GET(self):
+        self._forward("GET")
+
+    def do_POST(self):
+        self._forward("POST")
+
     def log_message(self, *args):
         pass
 
 srv = http.server.HTTPServer(("127.0.0.1", port), Relay)
-srv.timeout = 180
-for _ in range(5):
+srv.timeout = 2
+while time.time() < deadline:
     srv.handle_request()
-    if done:
-        break
 srv.server_close()
 PY
     printf '%s\n' "$!" >"$pidfile"
@@ -1638,7 +1845,9 @@ cmd_backup() {
   trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
   cp -R "$pdir" "$tmpdir/profile"
-  rm -f "$tmpdir/profile/state/ssh-agent.sock" "$tmpdir/profile/state/ssh-agent.env" "$tmpdir/profile/jetbrains-central/proxy.pid"
+  rm -f "$tmpdir/profile/state/ssh-agent.sock" "$tmpdir/profile/state/ssh-agent.env" "$tmpdir/profile/jetbrains-central/proxy.pid" \
+    "$tmpdir/profile/state/open-url" "$tmpdir/profile/state/open-url.processing" \
+    "$tmpdir/profile/state/url-watcher.pid" "$tmpdir/profile/state/oauth-bridge.pid" "$tmpdir/profile/state/air-bridge.pid"
   find "$tmpdir/profile/gnupg" -type s -delete 2>/dev/null || true
   if podman volume exists "devbox-${name}-src" 2>/dev/null; then
     printf 'Exporting named volume devbox-%s-src...\n' "$name"

@@ -62,7 +62,7 @@ for bin in zsh ezlo nvim starship fzf fd rg bat eza zoxide direnv delta jq yq \
            tenv tofu tflint tftui ansible ansible-lint \
            sops age vault op passage \
            xh hurl grpcurl posting \
-           yazi aerc himalaya jira iamb cha glow tldr; do
+           yazi aerc himalaya jira mcp-atlassian iamb cha glow tldr; do
   if command -v "$bin" >/dev/null 2>&1; then
     ok "$bin -> $(command -v "$bin")"
   else
@@ -270,7 +270,8 @@ fi
 
 junie_skills="$(find "${HOME}/.junie/skills" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
 junie_exts="$(find "${HOME}/.junie/extensions" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
-ok "Junie CLI ready (${junie_skills} skill(s), ${junie_exts} extension(s) in ~/.junie)"
+junie_mcps="$(python3 -c 'import json,os; p=os.path.expanduser("~/.junie/mcp/mcp.json"); print(len(json.load(open(p)).get("mcpServers",{}))) if os.path.isfile(p) else print(0)' 2>/dev/null || echo 0)"
+ok "Junie CLI ready (${junie_skills} skill(s), ${junie_exts} extension(s), ${junie_mcps} MCP server(s) in ~/.junie)"
 
 echo
 echo "=== Summary: ${PASS} passed, ${WARN} warnings, ${FAIL} failed ==="

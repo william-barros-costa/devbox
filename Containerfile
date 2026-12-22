@@ -170,6 +170,7 @@ RUN set -eux; \
     uv tool install ansible-lint; \
     uv tool install basedpyright; \
     uv tool install ruff; \
+    uv tool install mcp-atlassian; \
     rm -rf /root/.cache/uv; \
     chmod -R a+rX /opt/uv-tools /opt/uv-python
 

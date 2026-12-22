@@ -69,7 +69,7 @@ if [ -d "${HOME}/.harness" ]; then
 fi
 if [ -d "${HOME}/.junie" ]; then
   chmod 0700 "${HOME}/.junie" 2>/dev/null || true
-  mkdir -p "${HOME}/.junie/skills" "${HOME}/.junie/extensions" "${HOME}/.junie/commands" "${HOME}/.junie/agents" "${HOME}/.junie/repos"
+  mkdir -p "${HOME}/.junie/skills" "${HOME}/.junie/extensions" "${HOME}/.junie/commands" "${HOME}/.junie/agents" "${HOME}/.junie/repos" "${HOME}/.junie/mcp"
 fi
 if [ -d "${HOME}/.jetbrains-central" ]; then
   chmod 0700 "${HOME}/.jetbrains-central" 2>/dev/null || true
