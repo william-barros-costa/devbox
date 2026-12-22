@@ -28,10 +28,13 @@ if [[ -s "${CA_BUNDLE}" ]]; then
   export UV_NATIVE_TLS=1
 fi
 
-# 2. Attach to container ssh-agent & headless D-Bus Secret Service sockets, configure GPG TTY
+# 2. Attach to (or self-heal) container ssh-agent & headless D-Bus Secret Service sockets, configure GPG TTY
 SSH_AGENT_SOCK="/tmp/devbox-ssh-agent.sock"
-if [[ -S "${SSH_AGENT_SOCK}" ]]; then
-  export SSH_AUTH_SOCK="${SSH_AGENT_SOCK}"
+export SSH_AUTH_SOCK="${SSH_AGENT_SOCK}"
+ssh-add -l >/dev/null 2>&1
+if (( $? == 2 )); then
+  rm -f "${SSH_AGENT_SOCK}"
+  ssh-agent -a "${SSH_AGENT_SOCK}" >/dev/null 2>&1 || true
 fi
 export XDG_RUNTIME_DIR="/tmp/devbox-runtime"
 if [[ -S "/tmp/devbox-dbus.sock" ]]; then
@@ -54,8 +57,22 @@ export EZLO_CACHE_DIR="${HOME}/.cache/ezlo"
 export EZLO_SOCKET="/tmp/ezlo-${UID}.sock"
 export NERD_FONT=1
 
-# 4. Strict init order: emacs keys -> cached compinit -> fzf (Ctrl-T/Alt-C only) -> starship -> ezlo
+# 4. Strict init order: emacs keys -> word/line nav -> cached compinit -> fzf (Ctrl-T/Alt-C only) -> starship -> ezlo
 bindkey -e
+autoload -Uz select-word-style && select-word-style bash
+bindkey '^[[1;3D' backward-word      # Option/Alt + Left
+bindkey '^[[1;3C' forward-word       # Option/Alt + Right
+bindkey '^[[1;5D' backward-word      # Ctrl + Left
+bindkey '^[[1;5C' forward-word       # Ctrl + Right
+bindkey '^[b'     backward-word      # Alt + b (Option+Left fallback)
+bindkey '^[f'     forward-word       # Alt + f (Option+Right fallback)
+bindkey '^[[H'    beginning-of-line  # Home
+bindkey '^[[F'    end-of-line        # End
+bindkey '^[[1~'   beginning-of-line  # Home (tmux)
+bindkey '^[[4~'   end-of-line        # End (tmux)
+bindkey '^[[3~'   delete-char        # Delete
+bindkey '^[[3;3~' kill-word          # Option/Alt + Delete
+bindkey '^[^?'    backward-kill-word # Option/Alt + Backspace
 
 autoload -Uz compinit
 if [[ -f "${HOME}/.zcompdump" ]]; then

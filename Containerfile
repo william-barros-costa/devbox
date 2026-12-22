@@ -55,6 +55,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && locale-gen \
     && ln -sf /usr/bin/podman-remote /usr/local/bin/podman \
     && ln -sf /usr/bin/podman-remote /usr/local/bin/docker \
+    && printf 'Host *\n    AddKeysToAgent yes\n' >/etc/ssh/ssh_config.d/99-devbox.conf \
+    && chmod 0644 /etc/ssh/ssh_config.d/99-devbox.conf \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Official AWS CLI v2 + AWS Session Manager plugin (multi-arch)

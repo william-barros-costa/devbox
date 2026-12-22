@@ -32,16 +32,18 @@ if [ -d "${HOME}/.ssh" ]; then
   [ -f "${HOME}/.ssh/config" ] && chmod 0600 "${HOME}/.ssh/config" 2>/dev/null || true
 fi
 SSH_AGENT_SOCK="/tmp/devbox-ssh-agent.sock"
+export SSH_AUTH_SOCK="${SSH_AGENT_SOCK}"
 rc=0
-SSH_AUTH_SOCK="${SSH_AGENT_SOCK}" ssh-add -l >/dev/null 2>&1 || rc=$?
-if [ "$rc" -eq 2 ]; then
+ssh-add -l >/dev/null 2>&1 || rc=$?
+if [ ! -S "${SSH_AGENT_SOCK}" ] || [ "$rc" -eq 2 ]; then
   rm -f "${SSH_AGENT_SOCK}"
   ssh-agent -a "${SSH_AGENT_SOCK}" >/dev/null 2>&1 || true
 fi
 if [ -S "${SSH_AGENT_SOCK}" ] && [ -d "${HOME}/.ssh" ]; then
-  for key in "${HOME}/.ssh"/id_*; do
+  for key in "${HOME}/.ssh"/*; do
     [ -f "$key" ] || continue
-    case "$key" in *.pub|*.bak|*.old) continue ;; esac
+    case "$key" in *.pub|*.bak|*.old|*/config|*/known_hosts*|*/authorized_keys) continue ;; esac
+    grep -q "BEGIN .*PRIVATE KEY" "$key" 2>/dev/null || continue
     chmod 0600 "$key" 2>/dev/null || true
     SSH_AUTH_SOCK="${SSH_AGENT_SOCK}" SSH_ASKPASS_REQUIRE=never ssh-add "$key" </dev/null >/dev/null 2>&1 || true
   done
