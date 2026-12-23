@@ -8,18 +8,25 @@ type az_subscription
   cache 5m
 
 type az_resource_group
-  $ az group list --query '[].[name, location]' -o tsv 2>/dev/null
+  $ { az group list --query '[].[name, location]' -o tsv 2>/dev/null; az aks list --query '[].[resourceGroup, location]' -o tsv 2>/dev/null; } | awk -F'\t' 'NF>=1 && !seen[$1]++'
   cols name location
   insert name
   show name location
-  cache 2m
+  cache 5m
 
 type az_aks_cluster(rg = opt.g)
   $ az aks list ${rg:+-g "$rg"} --query '[].[name, resourceGroup, kubernetesVersion, location]' -o tsv 2>/dev/null
   cols name group version location
   insert name
   show name group version location
-  cache 2m
+  cache 5m
+
+type az_aks_target
+  $ az aks list --query '[].[resourceGroup, name, kubernetesVersion, location]' -o tsv 2>/dev/null | awk -F'\t' 'NF>=2{print "-g " $1 " -n " $2 "\t" $2 "\t" $1 "\t" $3 "\t" $4}'
+  cols flags name group version location
+  insert flags
+  show name group version location
+  cache 5m
 
 type az_keyvault(rg = opt.g)
   $ az keyvault list ${rg:+-g "$rg"} --query '[].[name, resourceGroup, location]' -o tsv 2>/dev/null
@@ -98,8 +105,12 @@ cmd az aks get-credentials "Merge AKS kubeconfig credentials into ~/.kube/config
   opt --admin "Fetch cluster administrator credentials"
   opt --overwrite-existing "Overwrite existing kubeconfig context"
 
-  recipe "Fetch kubeconfig for an AKS cluster"
-    $ az aks get-credentials -g <rg> -n <cluster>
+  recipe "Fetch kubeconfig for an AKS cluster (picks cluster and fills -g and -n)"
+    $ az aks get-credentials <target> --overwrite-existing
+    arg <target> az_aks_target
+
+  recipe "Fetch kubeconfig for an AKS cluster (pick resource group then cluster)"
+    $ az aks get-credentials -g <rg> -n <cluster> --overwrite-existing
     arg <rg> az_resource_group
     arg <cluster> az_aks_cluster(rg = arg.rg)
 

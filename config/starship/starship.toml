@@ -35,7 +35,7 @@ format = '[$symbol$context(\($namespace\))]($style) '
 style = "bold green"
 
 [[kubernetes.contexts]]
-context_pattern = "(?i).*prod.*"
+context_pattern = ".*[pP][rR][oO][dD].*"
 style = "bold white on red"
 symbol = "⚠ PROD "
 
