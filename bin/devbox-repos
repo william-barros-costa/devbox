@@ -31,6 +31,7 @@ from typing import Any
 
 STATE_DIR = Path(os.environ.get("DEVBOX_STATE_DIR", Path.home() / ".local/state/devbox"))
 CONFIG_FILE = STATE_DIR / "git-sources.json"
+VAULT_REPOS_FILE = Path(os.environ.get("DEVBOX_VAULT_RAM_DIR", "/dev/shm/devbox-vault")) / "git-sources.json"
 TIMEOUT = 6
 
 SUPPORTED_TYPES = (
@@ -50,7 +51,7 @@ def _ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
-def _load_config() -> dict[str, Any]:
+def _load_disk_config() -> dict[str, Any]:
     if not CONFIG_FILE.is_file():
         return {"sources": []}
     try:
@@ -60,6 +61,33 @@ def _load_config() -> dict[str, Any]:
     except Exception:
         pass
     return {"sources": []}
+
+
+def _load_config() -> dict[str, Any]:
+    merged: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    # RAM-only vault sources (from devbox-vault unlock) take precedence over disk config
+    for path, from_vault in ((VAULT_REPOS_FILE, True), (CONFIG_FILE, False)):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("sources"), list):
+                for src in data["sources"]:
+                    if not isinstance(src, dict):
+                        continue
+                    name = str(src.get("name", ""))
+                    if name and name in seen_names:
+                        continue
+                    if name:
+                        seen_names.add(name)
+                    item = dict(src)
+                    if from_vault:
+                        item["_vault"] = True
+                    merged.append(item)
+        except Exception:
+            continue
+    return {"sources": merged}
 
 
 def _save_config(data: dict[str, Any]) -> None:
@@ -420,7 +448,7 @@ def cmd_sources(_args: argparse.Namespace) -> int:
         stype = src.get("type", "")
         name = src.get("name", "")
         detail = src.get("url") or src.get("workspace") or f"{len(src.get('urls', []))} url(s)"
-        auth = "token" if src.get("token") else ("az-cli" if stype == "azure-devops" else "none")
+        auth = "vault" if src.get("_vault") else ("token" if src.get("token") else ("az-cli" if stype == "azure-devops" else "none"))
         print(f"{name}\t{stype}\t{detail}\tauth={auth}")
     return 0
 
@@ -452,7 +480,7 @@ def cmd_add(args: argparse.Namespace) -> int:
         print(f"devbox-repos: unknown type '{stype}' (expected: {', '.join(SUPPORTED_TYPES)})", file=sys.stderr)
         return 1
 
-    cfg = _load_config()
+    cfg = _load_disk_config()
     sources: list[dict[str, Any]] = cfg.get("sources", [])
 
     if stype == "static":
@@ -531,7 +559,7 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
-    cfg = _load_config()
+    cfg = _load_disk_config()
     sources = cfg.get("sources", [])
     kept = [s for s in sources if s.get("name") != args.name]
     if len(kept) == len(sources):

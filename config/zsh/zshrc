@@ -138,6 +138,78 @@ if command -v assume >/dev/null 2>&1; then
   alias assume="source assume"
 fi
 
+# 4b. Runtime KeePassXC RAM-only vault session sync & on-demand auto-unlock
+zmodload -F zsh/datetime b:EPOCHSECONDS 2>/dev/null || true
+typeset -ga _DEVBOX_VAULT_VARS
+
+_devbox_vault_is_unlocked() {
+  local exp_file="/dev/shm/devbox-vault/expires_at"
+  [[ -s "$exp_file" ]] || return 1
+  local exp
+  exp="$(<"$exp_file")"
+  [[ "$exp" == <-> ]] && (( exp > EPOCHSECONDS ))
+}
+
+_devbox_vault_sync() {
+  if _devbox_vault_is_unlocked; then
+    if [[ -r /dev/shm/devbox-vault/env ]]; then
+      source /dev/shm/devbox-vault/env 2>/dev/null || true
+    fi
+    if [[ -r /dev/shm/devbox-vault/vars ]]; then
+      _DEVBOX_VAULT_VARS=("${(@f)$(< /dev/shm/devbox-vault/vars)}")
+    fi
+  elif (( ${#_DEVBOX_VAULT_VARS} > 0 )); then
+    local v
+    for v in "${_DEVBOX_VAULT_VARS[@]}"; do
+      [[ -n "$v" ]] && unset "$v"
+    done
+    _DEVBOX_VAULT_VARS=()
+  fi
+}
+
+_devbox_vault_ensure() {
+  [[ "${DEVBOX_VAULT_ENABLED:-0}" == "1" ]] || return 0
+  local vfile="${DEVBOX_VAULT_FILE_CONTAINER:-/etc/devbox/vault.kdbx}"
+  [[ -f "$vfile" ]] || return 0
+  _devbox_vault_sync
+  if ! _devbox_vault_is_unlocked && [[ -t 0 && -t 1 ]]; then
+    devbox-vault unlock && _devbox_vault_sync
+  fi
+}
+
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _devbox_vault_sync
+_devbox_vault_sync
+
+vault-unlock() { devbox-vault unlock "$@" && _devbox_vault_sync; }
+vault-lock()   { devbox-vault lock "$@" && _devbox_vault_sync; }
+vault-status() { devbox-vault status "$@"; }
+alias vu="vault-unlock"
+alias vl="vault-lock"
+
+git() {
+  local arg sub=""
+  for arg in "$@"; do
+    case "$arg" in
+      -*) continue ;;
+      *)  sub="$arg"; break ;;
+    esac
+  done
+  case "$sub" in
+    push|pull|fetch|clone|ls-remote|commit|tag|merge|rebase|submodule|cherry-pick)
+      _devbox_vault_ensure
+      ;;
+  esac
+  command git "$@"
+}
+ssh()     { _devbox_vault_ensure; command ssh "$@"; }
+scp()     { _devbox_vault_ensure; command scp "$@"; }
+glab()    { _devbox_vault_ensure; command glab "$@"; }
+jira()    { _devbox_vault_ensure; command jira "$@"; }
+harness() { _devbox_vault_ensure; command harness "$@"; }
+drone()   { _devbox_vault_ensure; command drone "$@"; }
+junie()   { _devbox_vault_ensure; command junie "$@"; }
+
 # 5. Personal aliases & helpers (from dotfiles) + Yazi cd-on-exit wrapper
 mkcd() {
   mkdir -p "$1" && cd "$1"

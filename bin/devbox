@@ -53,6 +53,11 @@ Client Onboarding & Credential Setup:
                                     Configure Junie CLI auth (Air or direct) and clone/sync company skills & extensions repo
   setup <client> repos [add|sources|list|remove ...]
                                     Register Git hosts (Bitbucket, GitHub, GitLab, Azure DevOps, static) for `git clone` ezlo SSH suggestions
+  setup <client> vault --keepass <file.kdbx> [--keyfile <file>] [--group devbox/<client>] [--ttl 4h] [--dry-run]
+                                    Link a KeePassX/KeePassXC vault (ro mount) for 4h RAM-only single-unlock sessions
+  unlock <client> [--ttl 4h]        Unlock client's KeePass vault into RAM (SSH, GPG, PATs, MCP) for TTL
+  lock <client>                     Immediately lock client's vault (wipe RAM secrets, flush ssh-agent & RAM gpg-agent)
+  vault-status <client>             Show client's vault lock state and remaining TTL
 
 Corporate & Portability Commands:
   doctor <client> [--tls <url>] [--visual]
@@ -470,6 +475,32 @@ cmd_up() {
         set -- "$@" -p "127.0.0.1:${p}:${p}"
       done
       IFS="$old_ifs"
+    fi
+  fi
+
+  # Optional read-only KeePassX/KeePassXC vault mount (mount parent dir so atomic saves in KeePassXC are seen live)
+  vault_file="$(read_env_var "$pdir/env" "DEVBOX_VAULT_FILE")"
+  if [ -n "$vault_file" ]; then
+    vault_file="$(expand_path "$vault_file")"
+    if [ -f "$vault_file" ]; then
+      vault_dir="$(CDPATH='' cd -- "$(dirname -- "$vault_file")" && pwd)"
+      vault_base="$(basename -- "$vault_file")"
+      set -- "$@" \
+        -v "${vault_dir}:/etc/devbox/vault-dir:ro" \
+        -e "DEVBOX_VAULT_FILE_CONTAINER=/etc/devbox/vault-dir/${vault_base}"
+    else
+      printf 'devbox: warning: configured DEVBOX_VAULT_FILE not found: %s\n' "$vault_file" >&2
+    fi
+  fi
+  vault_keyfile="$(read_env_var "$pdir/env" "DEVBOX_VAULT_KEYFILE")"
+  if [ -n "$vault_keyfile" ]; then
+    vault_keyfile="$(expand_path "$vault_keyfile")"
+    if [ -f "$vault_keyfile" ]; then
+      vkey_dir="$(CDPATH='' cd -- "$(dirname -- "$vault_keyfile")" && pwd)"
+      vkey_base="$(basename -- "$vault_keyfile")"
+      set -- "$@" \
+        -v "${vkey_dir}:/etc/devbox/vault-key-dir:ro" \
+        -e "DEVBOX_VAULT_KEYFILE_CONTAINER=/etc/devbox/vault-key-dir/${vkey_base}"
     fi
   fi
 
@@ -1764,13 +1795,131 @@ setup_repos() {
   fi
 }
 
+setup_vault() {
+  name="$1"
+  shift
+  pdir="$(profile_dir "$name")"
+  [ -d "$pdir" ] || die "profile '$name' does not exist; run: devbox profile new $name"
+  cname="$(container_name "$name")"
+
+  kdbx_path=""
+  keyfile_path=""
+  vault_group="devbox/${name}"
+  vault_ttl="4h"
+  dry_run="no"
+  only_csv=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --keepass) shift; kdbx_path="${1:-}" ;;
+      --keyfile) shift; keyfile_path="${1:-}" ;;
+      --group)   shift; vault_group="${1:-}" ;;
+      --ttl)     shift; vault_ttl="${1:-}" ;;
+      --only)    shift; only_csv="${1:-}" ;;
+      --dry-run) dry_run="yes" ;;
+      *) die "unknown option for setup vault: $1" ;;
+    esac
+    shift
+  done
+
+  if [ -z "$kdbx_path" ]; then
+    cur_kdbx="$(read_env_var "$pdir/env" "DEVBOX_VAULT_FILE")"
+    if [ -t 0 ]; then
+      kdbx_path="$(prompt_val "Path to KeePassX/KeePassXC .kdbx database on this host" "$cur_kdbx")"
+    else
+      kdbx_path="$cur_kdbx"
+    fi
+  fi
+  [ -n "$kdbx_path" ] || die "specify --keepass <path/to/vault.kdbx>"
+  kdbx_path="$(expand_path "$kdbx_path")"
+  [ -f "$kdbx_path" ] || die "KeePass database not found: $kdbx_path"
+  kdbx_abs="$(CDPATH='' cd -- "$(dirname -- "$kdbx_path")" && pwd)/$(basename -- "$kdbx_path")"
+
+  if [ -n "$keyfile_path" ]; then
+    keyfile_path="$(expand_path "$keyfile_path")"
+    [ -f "$keyfile_path" ] || die "KeePass keyfile not found: $keyfile_path"
+    keyfile_abs="$(CDPATH='' cd -- "$(dirname -- "$keyfile_path")" && pwd)/$(basename -- "$keyfile_path")"
+    set_env_var "$pdir/env" "DEVBOX_VAULT_KEYFILE" "$keyfile_abs"
+    set_env_var "$pdir/env" "DEVBOX_VAULT_KEYFILE_CONTAINER" "/etc/devbox/vault-key-dir/$(basename -- "$keyfile_abs")"
+  fi
+
+  set_env_var "$pdir/env" "DEVBOX_VAULT_ENABLED" "1"
+  set_env_var "$pdir/env" "DEVBOX_VAULT_BACKEND" "keepass"
+  set_env_var "$pdir/env" "DEVBOX_VAULT_FILE" "$kdbx_abs"
+  set_env_var "$pdir/env" "DEVBOX_VAULT_FILE_CONTAINER" "/etc/devbox/vault-dir/$(basename -- "$kdbx_abs")"
+  set_env_var "$pdir/env" "DEVBOX_VAULT_GROUP" "$vault_group"
+  set_env_var "$pdir/env" "DEVBOX_VAULT_TTL" "$vault_ttl"
+
+  printf 'Linked KeePass vault %s (group: %s, TTL: %s) to profile "%s".\n' "$kdbx_abs" "$vault_group" "$vault_ttl" "$name"
+
+  # Recreate container if running without the read-only vault mount
+  need_recreate="no"
+  if container_exists "$name"; then
+    if ! is_running "$name"; then
+      need_recreate="yes"
+    elif ! podman exec "$cname" test -f "/etc/devbox/vault-dir/$(basename -- "$kdbx_abs")" 2>/dev/null; then
+      need_recreate="yes"
+    fi
+  fi
+  if [ "$need_recreate" = "yes" ]; then
+    cur_img="$(podman inspect -f '{{.ImageName}}' "$cname" 2>/dev/null || printf '%s' "$DEFAULT_IMAGE")"
+    printf 'Recreating container %s to attach read-only vault mount (preserving all profile data)...\n' "$cname"
+    cmd_rm "$name"
+    cmd_up "$name" --image "$cur_img"
+  else
+    ensure_running "$name"
+  fi
+
+  set -- devbox-vault unlock --group "$vault_group" --ttl "$vault_ttl"
+  [ "$dry_run" = "yes" ] && set -- "$@" --dry-run
+  [ -n "$only_csv" ] && set -- "$@" --only "$only_csv"
+  if [ -t 0 ] && [ -t 1 ]; then
+    podman exec -it --detach-keys="" "$cname" "$@"
+  else
+    podman exec "$cname" "$@"
+  fi
+}
+
+cmd_unlock() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  shift
+  ensure_running "$name"
+  cname="$(container_name "$name")"
+  if [ -t 0 ] && [ -t 1 ]; then
+    exec podman exec -it --detach-keys="" "$cname" devbox-vault unlock "$@"
+  else
+    exec podman exec "$cname" devbox-vault unlock "$@"
+  fi
+}
+
+cmd_lock() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  shift
+  ensure_running "$name"
+  cname="$(container_name "$name")"
+  exec podman exec "$cname" devbox-vault lock "$@"
+}
+
+cmd_vault_status() {
+  need_podman
+  name="${1:-}"
+  validate_profile "$name"
+  shift
+  ensure_running "$name"
+  cname="$(container_name "$name")"
+  exec podman exec "$cname" devbox-vault status "$@"
+}
+
 cmd_setup() {
   need_podman
   name="${1:-}"
   validate_profile "$name"
   shift
   target="${1:-}"
-  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|azure|kube|jira|harness|drone|air|junie|repos|all> [options]"
+  [ -n "$target" ] || die "usage: devbox setup <client> <git|ssh|gitlab|gpg|aws|azure|kube|jira|harness|drone|air|junie|repos|vault|all> [options]"
   shift
 
   case "$target" in
@@ -1787,6 +1936,7 @@ cmd_setup() {
     air)     setup_air "$name" "$@" ;;
     junie)   setup_junie "$name" "$@" ;;
     repos)   setup_repos "$name" "$@" ;;
+    vault)   setup_vault "$name" "$@" ;;
     all)
       ensure_running "$name"
       prompt_yes_no "1/12 Configure Git identity (name & email)?" "y" && setup_git "$name"
@@ -1804,7 +1954,7 @@ cmd_setup() {
       printf '\nSetup complete! Run `devbox doctor %s` to verify.\n' "$name"
       ;;
     *)
-      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, azure, kube, jira, harness, drone, air, junie, repos, all)"
+      die "unknown setup target '$target' (expected: git, ssh, gitlab, gpg, aws, azure, kube, jira, harness, drone, air, junie, repos, vault, all)"
       ;;
   esac
 }
@@ -1935,6 +2085,9 @@ case "$cmd" in
   rm)          cmd_rm "$@" ;;
   upgrade)     cmd_upgrade "$@" ;;
   setup)       cmd_setup "$@" ;;
+  unlock)      cmd_unlock "$@" ;;
+  lock)        cmd_lock "$@" ;;
+  vault-status) cmd_vault_status "$@" ;;
   ca-trust-vm) cmd_ca_trust_vm "$@" ;;
   backup)      cmd_backup "$@" ;;
   restore)     cmd_restore "$@" ;;

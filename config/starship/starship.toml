@@ -2,6 +2,7 @@
 
 format = """
 ${env_var.DEVBOX_PROFILE}\
+${custom.vault}\
 $directory\
 $git_branch\
 $git_status\
@@ -15,6 +16,13 @@ $character"""
 symbol = "󰆍 "
 style = "bold black on blue"
 format = "[ $symbol$env_value ]($style) "
+
+[custom.vault]
+when = 'vf="${DEVBOX_VAULT_FILE_CONTAINER:-/etc/devbox/vault.kdbx}"; [ "${DEVBOX_VAULT_ENABLED:-0}" = "1" ] && [ -f "$vf" ] && { [ ! -s /dev/shm/devbox-vault/expires_at ] || [ "$(cat /dev/shm/devbox-vault/expires_at 2>/dev/null || echo 0)" -le "$(date +%s)" ]; }'
+command = 'printf "locked"'
+symbol = "🔒 "
+style = "bold black on yellow"
+format = "[ $symbol$output ]($style) "
 
 [directory]
 truncation_length = 4

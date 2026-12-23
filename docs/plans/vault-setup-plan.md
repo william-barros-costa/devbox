@@ -1,92 +1,85 @@
-# Planned Feature: `devbox setup <client> vault` (KeePassXC / Bitwarden)
+# Planned Feature: Runtime KeePassXC Vault Integration (4h RAM-Only Session)
 
-> **Status:** Draft / Design Plan — ready to refine and implement.
-
----
-
-## Original Request
-
-> *"Is it possible to integrate with a secrets vault such as keepassXC/bitwarden to get ssh keys, PATs etc. I don't mind following a convention for these so you can auto import everything during setup vault command that would be added. For now just want to know plan and not apply it as I might need tokens to migrate you to another pc"*
+> **Status:** Implemented (`KeePassBackend` with 4h RAM-only TTL, single-unlock SSH + GPG + PATs + Junie MCP; pluggable `VaultBackend` ready for Bitwarden later).
 
 ---
 
-## Proposed Plan
+## Goal & UX Model
 
-### 1. Command UX
-Add a `vault` target to `devbox setup` in `bin/devbox` (`cmd_setup`):
+Keep all client secrets encrypted inside your **KeePassX / KeePassXC `.kdbx`** vault on the host — **never persisted in plaintext** inside `profiles/<client>/`.
 
-- **KeePassXC:**
-  ```sh
-  devbox setup <client> vault --keepass ~/vaults/work.kdbx [--keyfile ~/work.keyx] [--group devbox/<client>]
-  ```
-- **Bitwarden (cloud or self-hosted Vaultwarden):**
-  ```sh
-  devbox setup <client> vault --bitwarden [--folder devbox/<client>]
-  ```
-- **Shared flags:**
-  - `--dry-run` — lists every entry found under `devbox/<client>` and what would be configured, without writing anything.
-  - `--only ssh,gitlab,harness` — selectively re-sync specific items when rotating a token or adding a key.
+Instead of copying tokens/keys to disk once, `devbox` uses a **timed RAM-only session (default TTL: `4h`, ~twice per 8h workday)**:
+
+1. **One-time link per client (host):**
+   ```sh
+   devbox setup <client> vault --keepass ~/vaults/work.kdbx [--keyfile ~/work.keyx] [--group devbox/<client>] [--ttl 4h]
+   ```
+   - Saves the `.kdbx` path, group name (`devbox/<client>`), and TTL (`14400` seconds) in `profiles/<client>/env`.
+   - `devbox up` / `upgrade` mounts the `.kdbx` (and optional keyfile) **read-only** into the container at `/etc/devbox/vault.kdbx:ro`.
+   - Non-secret metadata (`git` name/email, corporate CA `.crt`, `ssh/config` host mappings, proxy/DNS) is synced cleanly so the container works even when locked.
+
+2. **Day-to-day workflow (prompted ~twice a workday):**
+   - **Automatic on-demand unlock:** Running any credentialed command (`git`, `ssh`, `glab`, `jira`, `harness`, `drone`, `devbox-repos`, `junie`) while the vault is locked/expired automatically prompts once for your KeePass master password, unlocks everything into RAM for 4 hours, and immediately executes your command.
+   - **Manual commands inside `tmux` (or host):**
+     - `vault-unlock` *(or `devbox unlock <client>`)* — unlock immediately for 4 hours (or `--ttl 2h`)
+     - `vault-lock` *(or `devbox lock <client>`)* — immediately wipe RAM secrets and flush `ssh-agent`
+     - `vault-status` — show locked/unlocked state, time remaining, and loaded entries
+     - `vault-unlock --dry-run` — inspect what entries exist under `devbox/<client>/` without loading
+   - **Starship prompt indicator:** subtle `🔒` when vault is configured and locked (disappears while unlocked).
 
 ---
 
-### 2. Vault Naming Convention (`devbox/<client>/`)
+## Vault Group Convention (`devbox/<client>/`)
 
-Create one folder/group per consulting client named **`devbox/<client>`** (overridable via `--group` / `--folder`). Every entry inside is **optional** — whatever exists gets imported, whatever is missing is cleanly skipped:
+Every entry inside the client's group is **optional** — whatever exists gets loaded into RAM on unlock, whatever is missing is skipped cleanly:
 
-| Entry name | KeePassXC / Bitwarden fields or attachments | Imported into |
+| Entry name | KeePass fields / attachments | Loaded into (RAM-only, expires after TTL) |
 | --- | --- | --- |
-| `git` | Custom fields: `name`, `email` | `profiles/<client>/git/profile.gitconfig` |
-| `ssh` *(or `ssh-*`, e.g. `ssh-gitlab`, `ssh-bitbucket`)* | Attachment (or note/field): private key (`id_ed25519`), optional `.pub`, optional custom field `host` (writes `~/.ssh/config` block) | `profiles/<client>/ssh/` (`0600`) + loaded into container `ssh-agent` |
-| `gpg` | Attachment (or note): armored private key (`.asc`), optional custom field `email` | Imported into `profiles/<client>/gnupg/` + Git signing enabled |
-| `gitlab` | `url` / `host`, `password` (or `token` field) | `glab auth login` inside `profiles/<client>/glab-cli/` |
-| `aws` | `profile`, `region`, `sso_start_url`, `sso_region`, `sso_account_id`, `sso_role_name` *(or static `access_key_id` + `secret_access_key`)* | `profiles/<client>/aws/config` (+ `credentials` if static) |
-| `jira` | `url`, `username` (email), `password` (API token), `project`, `type` (`cloud`/`local`) | `profiles/<client>/state/jira/config.yml` + `JIRA_API_TOKEN` in `env` |
-| `harness` | `url` (`api_url`), `account_id`, `password` (PAT), `org`, `project` | `harness auth login` / `profiles/<client>/harness/` |
-| `drone` | `url` (`DRONE_SERVER`), `password` (`DRONE_TOKEN`) | `profiles/<client>/env` (`0600`) |
-| `junie` | `password` (`JUNIE_API_KEY`, optional), `skills_repo` (Bitbucket URL) | `profiles/<client>/env` + runs `junie-sync` |
-| `ca` | One or more `.crt` / `.pem` attachments | `profiles/<client>/ca/` (rebuilt into container CA bundle) |
-| `env` | Any custom key/value fields (e.g. `DEVBOX_MOUNTS`, `DEVBOX_DNS`, `DEVBOX_DNS_SEARCH`, `DEVBOX_EXTRA_PORTS`) | `profiles/<client>/env` (`0600`) |
+| `git` | Custom fields: `name`, `email` | Non-secret `profiles/<client>/git/profile.gitconfig` |
+| `ssh` or `ssh-*` *(e.g. `ssh-bb`, `ssh-gl`)* | Attachment: private key (`id_ed25519`), optional `.pub`, optional `host` field, optional `password` (key passphrase) | Loaded into `ssh-agent -t <TTL>` via one-shot `SSH_ASKPASS` (zero extra prompt; private key never saved to disk) |
+| `gpg` | Attachment: armored private key (`.asc`), optional `password` (GPG passphrase), optional `email` | Loaded into RAM-only `GNUPGHOME=/dev/shm/devbox-vault/gnupg` (`0700`) with `allow-preset-passphrase` + `gpg-preset-passphrase` (`ttl = <TTL>`) so `git commit -S` never prompts again |
+| `gitlab` | `url` / `host`, `password` (PAT) | `GITLAB_TOKEN` + `GITLAB_HOST` in `/dev/shm/devbox-vault/env` |
+| `repos-*` *(e.g. `repos-bb`, `repos-gh`)* | Custom fields: `type` (`bitbucket-cloud`, `bitbucket-server`, `github`, `gitlab`, `azure-devops`), `url` / `workspace`, `username`, `password` (PAT) | `/dev/shm/devbox-vault/git-sources.json` (`0600`) read by `devbox-repos` (`git clone` in `ezlo`) |
+| `jira` | `url`, `username` (email), `password` (API token), optional `auth` (`basic`/`bearer`), optional `confluence_url` | `JIRA_API_TOKEN` in `/dev/shm/devbox-vault/env` + Junie Jira MCP config in `/dev/shm/devbox-vault/mcp.json` |
+| `harness` | `url`, `account_id`, `org`, `project`, `password` (PAT) | `HARNESS_API_KEY` + Harness env vars in `/dev/shm/devbox-vault/env` |
+| `drone` | `url` (`DRONE_SERVER`), `password` (`DRONE_TOKEN`) | `DRONE_SERVER` + `DRONE_TOKEN` in `/dev/shm/devbox-vault/env` |
+| `aws` | Static `access_key_id` + `secret_access_key` + `region` *(or non-secret SSO fields)* | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` in `/dev/shm/devbox-vault/env` |
+| `junie` | Optional `password` (`JUNIE_API_KEY`), optional `skills_repo` | `JUNIE_API_KEY` in `/dev/shm/devbox-vault/env` |
+| `kube` | Attachment: kubeconfig file | `/dev/shm/devbox-vault/kubeconfig` (`0600`, added to `KUBECONFIG`) |
+| `ca` | Attachment(s): corporate `.crt` / `.pem` | Non-secret `profiles/<client>/ca/` (rebuilt into CA bundle) |
+| `env` | Any custom key/value fields | Exported via `/dev/shm/devbox-vault/env` (`0600`) |
+
+*(Browser OAuth / device-code tools like JetBrains `air`, `az login`, and `aws sso` continue using their own OAuth refresh flows untouched.)*
 
 ---
 
-### 3. Architecture & Portability
+## Architecture & Security Properties
 
-1. **Adapter layer (one small POSIX `sh` interface per vault):**
-   - `vault_keepass`: uses `keepassxc-cli` (`ls`, `show -s`, `attachment-export`). Prompts once for the DB master password (held in a local variable / stdin pipe for the single run).
-   - `vault_bitwarden`: uses `bw` (official Bitwarden CLI). Uses existing `BW_SESSION` if set, otherwise runs `bw unlock --raw` once and exports `BW_SESSION` only for the subprocess lifetime, then `bw list items --folderid ...` + `bw get attachment ...`.
-   - *(Same adapter pattern makes adding `1password` (`op`) trivial later — `1password-cli` is already baked in `mise.toml`.)*
+1. **Pure-Python KDBX Reader (`pykeepass` in `/opt/devbox-vault` via `uv`):**
+   - Multi-arch (`linux/amd64` + `linux/arm64`), ~2 MB, zero Qt/GUI libraries.
+   - Reads **both KDBX 3.1 (KeePassX) and KDBX 4 (KeePassXC + Argon2 + keyfiles)** in **one single decrypt (~0.5s)** instead of re-running Argon2 per entry.
+   - Clean adapter design (`KeePassBackend`) so adding `BitwardenBackend` later requires zero changes to the session manager, TTL expiry, or `devbox/<client>/` schema.
 
-2. **Zero-host-dependency fallback (optional):**
-   - If `keepassxc-cli` or `bw` is installed on the host (e.g. `brew` / `apt`), `bin/devbox` uses it directly.
-   - Optionally bake `keepassxc-cli` (apt) and/or `bw` (`mise`/`npm`) into `Containerfile`, allowing `devbox setup <client> vault` to run the read-only export inside an ephemeral container (mounting `.kdbx` read-only for that one command) when the host lacks the vault CLI.
+2. **RAM-Only Storage & Hard Auto-Lock (`/dev/shm/devbox-vault/`):**
+   - `/dev/shm` is an in-memory `tmpfs` inside Podman on both Linux and macOS Podman Machine — secrets are never written to host disk or container overlayfs.
+   - Directory mode `0700`, secret files mode `0600`.
+   - `ssh-agent` enforces the TTL natively (`ssh-add -t <TTL>`).
+   - A background auto-lock watcher sleeps until `expires_at`, then wipes `/dev/shm/devbox-vault/`, flushes `ssh-agent` (`ssh-add -D`), stops the RAM `gpg-agent` (`gpgconf --kill gpg-agent`), and unsets session state.
+   - Master password is only read via `getpass` into Python memory during unlock and is **never** saved anywhere.
 
-3. **Reuses existing `setup_*` handlers in `bin/devbox`:**
-   - Extracts secrets into a `0700` temp directory (`mktemp -d` with `trap 'rm -rf "$tmpdir"' EXIT INT TERM`) and delegates non-interactively to existing `setup_git`, `setup_ssh`, `setup_gitlab`, `setup_gpg`, `setup_aws`, `setup_jira`, `setup_harness`, `setup_drone`, and `setup_junie` handlers.
-   - Fully **idempotent** — safe to re-run whenever rotating a PAT, adding a new SSH key, or onboarding a fresh machine.
-
----
-
-### 4. Security Properties
-- Master password / `BW_SESSION` is **never written to disk** and never persisted in `profiles/<client>/env` or inside the container.
-- Temp extraction directory is `chmod 0700` and always removed via `trap` on `EXIT INT TERM`.
-- Imported keys preserve strict `0600` / `0700` permissions (`ssh/`, `gnupg/`, `harness/`, `junie/`, `env`).
-- Vault remains the single source of truth; each container only ever receives scoped credentials for that one client profile.
+3. **Seamless Zsh Integration (`config/zsh/zshrc`):**
+   - Before each command (`preexec` / prompt hook), Zsh sources `/dev/shm/devbox-vault/env` if valid (and unsets vault vars if expired/locked, so already-open `tmux` panes immediately see new unlocked credentials AND immediately lose them when locked!).
+   - Lightweight wrapper functions for `git`, `ssh`, `glab`, `jira`, `harness`, `drone`, `devbox-repos`, and `junie` check `DEVBOX_VAULT_ENABLED=1`: if locked/expired, they prompt to unlock once right in place, reload the env, and run your command seamlessly.
+   - `devbox-repos` and Junie MCP read from `/dev/shm/devbox-vault/` automatically when present, falling back cleanly to `~/.local/state/devbox/` / `~/.junie/mcp/` for profiles that don't use a vault.
 
 ---
 
-### 5. Existing Code Touchpoints
-- `bin/devbox`:
-  - `cmd_setup()` (currently dispatches `git|ssh|gitlab|gpg|aws|jira|harness|drone|junie|all`)
-  - Existing non-interactive flags on `setup_*` functions (verify each handler accepts non-interactive flags or stdin for tokens/paths so `setup_vault` never blocks on interactive prompts)
-  - `set_env_var()` / `read_env_var()` helpers for `profiles/<client>/env` (`0600`)
-  - `profiles/<client>/` layout: `aws/`, `kube/`, `ssh/`, `gnupg/`, `harness/`, `junie/`, `glab-cli/`, `git/`, `ca/`, `recipes/`, `state/`, `env`
-- `Containerfile` / `mise.toml` (only if container fallback for `keepassxc-cli` / `bw` is chosen)
-- `README.md` (document the `devbox/<client>/` vault convention and examples)
-
----
-
-### 6. Open Design Questions to Refine Before Implementing
-1. **Which backend(s) first?** KeePassXC, Bitwarden, or both?
-2. **Zero-host-install fallback?** Bake `keepassxc-cli` and/or `bw` into the `devbox` image so a fresh PC needs nothing extra installed?
-3. **Passphrase-protected SSH keys?** Support an optional `passphrase` field on `ssh-*` entries (to auto-unlock into `ssh-agent` via `SSH_ASKPASS` during setup), or prefer passphrase-less client keys since the vault already encrypts them at rest?
-4. **Multiple items / overrides?** E.g., multiple GitLab instances, multiple AWS profiles in one client, or kubeconfig attachments (`kube` entry)?
+## Files to Add / Update When Implementing
+- `Containerfile` — install `pykeepass` into `/opt/devbox-vault` via `uv`, copy `bin/devbox-vault` to `/usr/local/bin/devbox-vault`.
+- `bin/devbox-vault` — Python CLI (`unlock`, `lock`, `status`, `sync-nonsecret`) with pluggable backend interface (`KeePassBackend` now, `BitwardenBackend` later).
+- `bin/devbox` — add `devbox setup <client> vault`, `devbox unlock <client>`, `devbox lock <client>`, and read-only `:ro` mount of the configured `.kdbx` (+ optional keyfile) in `cmd_up()`.
+- `bin/devbox-repos` — also check `/dev/shm/devbox-vault/git-sources.json` so Bitbucket/GitHub PATs stay RAM-only.
+- `config/zsh/zshrc` — live `/dev/shm/devbox-vault/env` sourcing, unset-on-lock, `vault-unlock` / `vault-lock` / `vault-status` aliases, and auto-unlock-on-demand wrappers when `DEVBOX_VAULT_ENABLED=1`.
+- `config/starship/starship.toml` — subtle `🔒` badge when vault is configured and locked.
+- `config/ezlo/specs/iac-secrets.ezlo` — add `devbox-vault` / `vault-unlock` / `vault-lock` / `vault-status` specs & recipes.
+- `scripts/doctor.sh`, `README.md`, `AGENTS.md` — add vault health checks and docs.

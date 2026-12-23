@@ -60,7 +60,7 @@ for bin in zsh ezlo nvim starship fzf fd rg bat eza zoxide direnv delta jq yq \
            lazygit glab devbox-repos harness drone air junie junie-sync kubectl kubie kubelogin k9s stern helm kustomize argocd flux \
            aws az assume session-manager-plugin podman docker podman-tui dive skopeo \
            tenv tofu tflint tftui ansible ansible-lint \
-           sops age vault op passage \
+           sops age vault op passage devbox-vault \
            xh hurl grpcurl posting \
            yazi aerc himalaya jira mcp-atlassian iamb cha glow tldr; do
   if command -v "$bin" >/dev/null 2>&1; then
@@ -266,6 +266,14 @@ if [ -f "${HOME}/.jetbrains-central/tokens.enc" ]; then
   fi
 else
   warn "JetBrains Air CLI not configured yet for this profile (run: devbox setup ${DEVBOX_PROFILE:-<client>} air)"
+fi
+
+if [ "${DEVBOX_VAULT_ENABLED:-0}" = "1" ]; then
+  if out="$(devbox-vault status 2>/dev/null)"; then
+    ok "${out}"
+  else
+    warn "KeePass vault linked but currently locked (run: vault-unlock or devbox unlock ${DEVBOX_PROFILE:-<client>})"
+  fi
 fi
 
 junie_skills="$(find "${HOME}/.junie/skills" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"

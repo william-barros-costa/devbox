@@ -1,0 +1,834 @@
+#!/opt/devbox-vault/bin/python
+"""devbox-vault — runtime RAM-only KeePassX/KeePassXC vault session manager.
+
+Unlocks a read-only mounted .kdbx vault once into RAM (/dev/shm/devbox-vault/)
+for a configurable TTL (default 4h = 14400s), loading SSH keys (ssh-agent -t),
+GPG key (RAM GNUPGHOME + gpg-preset-passphrase), PATs/API tokens, devbox-repos
+sources, and Junie Jira MCP config in one single master-password prompt.
+
+Designed with a pluggable VaultBackend interface so Bitwarden can be added later
+without changing the session lifecycle, TTL auto-lock, or devbox/<client>/ schema.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+VAULT_RAM_DIR = Path(os.environ.get("DEVBOX_VAULT_RAM_DIR", "/dev/shm/devbox-vault"))
+EXPIRES_FILE = VAULT_RAM_DIR / "expires_at"
+ENV_FILE = VAULT_RAM_DIR / "env"
+VARS_FILE = VAULT_RAM_DIR / "vars"
+REPOS_FILE = VAULT_RAM_DIR / "git-sources.json"
+MCP_FILE = VAULT_RAM_DIR / "mcp.json"
+KUBE_FILE = VAULT_RAM_DIR / "kubeconfig"
+GNUPG_DIR = VAULT_RAM_DIR / "gnupg"
+SUMMARY_FILE = VAULT_RAM_DIR / "summary.json"
+AUTOLOCK_PID_FILE = VAULT_RAM_DIR / "autolock.pid"
+
+DEFAULT_VAULT_PATH = "/etc/devbox/vault.kdbx"
+DEFAULT_KEYFILE_PATH = "/etc/devbox/vault.keyfile"
+SSH_AGENT_SOCK = os.environ.get("SSH_AUTH_SOCK", "/tmp/devbox-ssh-agent.sock")
+
+
+@dataclass
+class VaultEntry:
+    title: str
+    username: str = ""
+    password: str = ""
+    url: str = ""
+    notes: str = ""
+    custom: dict[str, str] = field(default_factory=dict)
+    attachments: dict[str, bytes] = field(default_factory=dict)
+
+    def prop(self, *names: str, default: str = "") -> str:
+        lower_map = {k.lower(): v for k, v in self.custom.items()}
+        for name in names:
+            k = name.lower()
+            if k in lower_map and str(lower_map[k]).strip():
+                return str(lower_map[k]).strip()
+        return default
+
+
+class VaultBackend:
+    name: str = "base"
+
+    def list_entries(self, group_path: str) -> list[VaultEntry]:
+        raise NotImplementedError
+
+
+class KeePassBackend(VaultBackend):
+    name = "keepass"
+
+    def __init__(self, db_path: str, password: str, keyfile: str | None = None) -> None:
+        from pykeepass import PyKeePass  # type: ignore
+
+        kf = keyfile if (keyfile and Path(keyfile).is_file()) else None
+        self._kp = PyKeePass(db_path, password=password, keyfile=kf)
+
+    def _find_group(self, group_path: str) -> Any:
+        parts = [p for p in group_path.strip("/").split("/") if p]
+        if not parts:
+            return self._kp.root_group
+        grp = self._kp.find_groups(path=parts, first=True)
+        if grp is not None:
+            return grp
+        # Fallback: case-insensitive traversal from root
+        cur = self._kp.root_group
+        for part in parts:
+            nxt = None
+            for sub in getattr(cur, "subgroups", []) or []:
+                if (sub.name or "").lower() == part.lower():
+                    nxt = sub
+                    break
+            if nxt is None:
+                return None
+            cur = nxt
+        return cur
+
+    def list_entries(self, group_path: str) -> list[VaultEntry]:
+        grp = self._find_group(group_path)
+        if grp is None:
+            return []
+        out: list[VaultEntry] = []
+        for e in getattr(grp, "entries", []) or []:
+            custom = {k: str(v) for k, v in (e.custom_properties or {}).items() if v is not None}
+            attachments: dict[str, bytes] = {}
+            for att in getattr(e, "attachments", []) or []:
+                try:
+                    data = att.data
+                    if isinstance(data, str):
+                        data = data.encode("utf-8")
+                    if att.filename and data is not None:
+                        attachments[att.filename] = bytes(data)
+                except Exception:
+                    continue
+            out.append(
+                VaultEntry(
+                    title=(e.title or "").strip(),
+                    username=(e.username or "").strip(),
+                    password=e.password or "",
+                    url=(e.url or "").strip(),
+                    notes=e.notes or "",
+                    custom=custom,
+                    attachments=attachments,
+                )
+            )
+        return out
+
+
+def parse_ttl(raw: str | int | None) -> int:
+    if raw is None or str(raw).strip() == "":
+        return 14400
+    s = str(raw).strip().lower()
+    if s.isdigit():
+        return max(60, int(s))
+    m = re.fullmatch(r"(\d+)\s*([smhd])", s)
+    if not m:
+        raise ValueError(f"invalid TTL '{raw}' (use e.g. 4h, 30m, 14400)")
+    val, unit = int(m.group(1)), m.group(2)
+    mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+    return max(60, val * mult)
+
+
+def format_remaining(seconds: int) -> str:
+    if seconds <= 0:
+        return "expired"
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}h{m:02d}m"
+    if m:
+        return f"{m}m{s:02d}s"
+    return f"{s}s"
+
+
+def _write_secure(path: Path, content: str | bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    if isinstance(content, str):
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    else:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(content)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def _ensure_ssh_agent() -> str:
+    sock = os.environ.get("SSH_AUTH_SOCK") or SSH_AGENT_SOCK
+    res = subprocess.run(["ssh-add", "-l"], env={**os.environ, "SSH_AUTH_SOCK": sock}, capture_output=True)
+    if res.returncode == 2:
+        try:
+            Path(sock).unlink(missing_ok=True)
+        except OSError:
+            pass
+        subprocess.run(["ssh-agent", "-a", sock], capture_output=True)
+    return sock
+
+
+def _ensure_ssh_host_config(host: str, pub_path: Path) -> None:
+    ssh_dir = Path.home() / ".ssh"
+    ssh_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cfg = ssh_dir / "config"
+    existing = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
+    if re.search(rf"(?m)^\s*Host\s+{re.escape(host)}\s*$", existing):
+        return
+    block = (
+        f"\nHost {host}\n"
+        f"    AddKeysToAgent yes\n"
+        f"    IdentitiesOnly yes\n"
+        f"    IdentityFile {pub_path}\n"
+    )
+    _write_secure(cfg, existing + block, 0o600)
+
+
+def _load_ssh_entry(entry: VaultEntry, ttl: int) -> str:
+    key_bytes: bytes | None = None
+    pub_bytes: bytes | None = None
+    key_name = entry.prop("name", "filename") or entry.title
+
+    for fname, data in entry.attachments.items():
+        if fname.endswith(".pub"):
+            pub_bytes = data
+        elif key_bytes is None:
+            key_bytes = data
+            if not entry.prop("name"):
+                key_name = fname
+
+    if key_bytes is None and "BEGIN " in entry.notes and "PRIVATE KEY" in entry.notes:
+        key_bytes = (entry.notes.strip() + "\n").encode("utf-8")
+    if key_bytes is None:
+        raise ValueError(f"entry '{entry.title}' has no SSH private key attachment or PEM note")
+
+    sock = _ensure_ssh_agent()
+    tmp_key = VAULT_RAM_DIR / f".tmp-ssh-{os.getpid()}"
+    askpass = VAULT_RAM_DIR / f".tmp-askpass-{os.getpid()}"
+    try:
+        _write_secure(tmp_key, key_bytes, 0o600)
+        env = {**os.environ, "SSH_AUTH_SOCK": sock}
+        if entry.password:
+            _write_secure(askpass, f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(entry.password)}\n", 0o700)
+            env["SSH_ASKPASS"] = str(askpass)
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+            env["DISPLAY"] = env.get("DISPLAY") or ":0"
+        else:
+            env["SSH_ASKPASS_REQUIRE"] = "never"
+
+        res = subprocess.run(
+            ["ssh-add", "-t", str(ttl), str(tmp_key)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or "ssh-add failed")
+
+        # Write public key only (non-secret) so ~/.ssh/config can select this key from ssh-agent
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", key_name)
+        if not safe_name.endswith(".pub"):
+            pub_file = Path.home() / ".ssh" / f"{safe_name}.pub"
+        else:
+            pub_file = Path.home() / ".ssh" / safe_name
+
+        if pub_bytes is None:
+            keygen_env = env.copy()
+            kres = subprocess.run(
+                ["ssh-keygen", "-y", "-P", entry.password or "", "-f", str(tmp_key)],
+                env=keygen_env,
+                capture_output=True,
+            )
+            if kres.returncode == 0 and kres.stdout:
+                pub_bytes = kres.stdout
+        if pub_bytes:
+            Path.home().joinpath(".ssh").mkdir(mode=0o700, parents=True, exist_ok=True)
+            _write_secure(pub_file, pub_bytes, 0o644)
+            host = entry.prop("host", "hosts") or entry.url
+            if host:
+                host = re.sub(r"^https?://", "", host).split("/", 1)[0]
+                _ensure_ssh_host_config(host, pub_file)
+    finally:
+        for p in (tmp_key, askpass):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return f"ssh:{entry.title}"
+
+
+def _find_preset_passphrase() -> str | None:
+    for candidate in (
+        "/usr/lib/gnupg/gpg-preset-passphrase",
+        "/usr/libexec/gpg-preset-passphrase",
+        shutil.which("gpg-preset-passphrase") or "",
+    ):
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _load_gpg_entry(entry: VaultEntry, ttl: int, env_vars: dict[str, str]) -> str:
+    key_bytes: bytes | None = None
+    for fname, data in entry.attachments.items():
+        if fname.endswith((".asc", ".gpg", ".key", ".pgp")) or key_bytes is None:
+            key_bytes = data
+    if key_bytes is None and "BEGIN PGP PRIVATE KEY BLOCK" in entry.notes:
+        key_bytes = (entry.notes.strip() + "\n").encode("utf-8")
+    if key_bytes is None:
+        raise ValueError(f"entry '{entry.title}' has no GPG private key attachment or armored block")
+
+    if GNUPG_DIR.exists():
+        shutil.rmtree(GNUPG_DIR, ignore_errors=True)
+    GNUPG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(GNUPG_DIR, 0o700)
+
+    agent_conf = (
+        f"pinentry-program /usr/bin/pinentry-curses\n"
+        f"allow-preset-passphrase\n"
+        f"default-cache-ttl {ttl}\n"
+        f"max-cache-ttl {ttl}\n"
+    )
+    _write_secure(GNUPG_DIR / "gpg-agent.conf", agent_conf, 0o600)
+
+    gpg_env = {**os.environ, "GNUPGHOME": str(GNUPG_DIR)}
+    import_cmd = ["gpg", "--batch", "--import"]
+    if entry.password:
+        import_cmd = ["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase-fd", "0", "--import"]
+        # Pass passphrase via temp file descriptor? Simpler: write key to RAM file and pipe passphrase on stdin
+        tmp_asc = VAULT_RAM_DIR / f".tmp-gpg-{os.getpid()}.asc"
+        try:
+            _write_secure(tmp_asc, key_bytes, 0o600)
+            res = subprocess.run(
+                ["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase-fd", "0", "--import", str(tmp_asc)],
+                input=(entry.password + "\n").encode("utf-8"),
+                env=gpg_env,
+                capture_output=True,
+            )
+        finally:
+            tmp_asc.unlink(missing_ok=True)
+    else:
+        res = subprocess.run(import_cmd, input=key_bytes, env=gpg_env, capture_output=True)
+
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.decode("utf-8", errors="replace").strip() or "gpg --import failed")
+
+    # Collect key ID and keygrips to preset passphrase for TTL
+    klist = subprocess.run(
+        ["gpg", "--batch", "--with-colons", "--with-keygrip", "--list-secret-keys"],
+        env=gpg_env,
+        capture_output=True,
+        text=True,
+    )
+    key_id = ""
+    keygrips: list[str] = []
+    for line in (klist.stdout or "").splitlines():
+        parts = line.split(":")
+        if parts[0] == "sec" and len(parts) > 4 and not key_id:
+            key_id = parts[4]
+        elif parts[0] == "grp" and len(parts) > 9 and parts[9]:
+            keygrips.append(parts[9])
+
+    if entry.password and keygrips:
+        preset_bin = _find_preset_passphrase()
+        if preset_bin:
+            subprocess.run(["gpgconf", "--launch", "gpg-agent"], env=gpg_env, capture_output=True)
+            for grip in keygrips:
+                subprocess.run(
+                    [preset_bin, "--preset", grip],
+                    input=(entry.password + "\n").encode("utf-8"),
+                    env=gpg_env,
+                    capture_output=True,
+                )
+
+    if key_id:
+        profile_git = Path.home() / ".config/git/profile/profile.gitconfig"
+        if profile_git.parent.is_dir():
+            subprocess.run(["git", "config", "-f", str(profile_git), "user.signingkey", key_id], capture_output=True)
+            subprocess.run(["git", "config", "-f", str(profile_git), "commit.gpgsign", "true"], capture_output=True)
+
+    env_vars["GNUPGHOME"] = str(GNUPG_DIR)
+    return f"gpg:{key_id or entry.title}"
+
+
+def _write_junie_jira_mcp(jira_url: str, auth: str, user: str, token: str, conf_url: str) -> None:
+    mcp_dir = Path.home() / ".junie/mcp"
+    mcp_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    live_link = mcp_dir / "mcp.json"
+    base_file = mcp_dir / "mcp.base.json"
+
+    # Preserve any non-vault MCP servers if user had a regular mcp.json before vault mode
+    if live_link.is_file() and not live_link.is_symlink() and not base_file.exists():
+        shutil.copy2(live_link, base_file)
+        os.chmod(base_file, 0o600)
+
+    data: dict[str, Any] = {}
+    if base_file.is_file():
+        try:
+            loaded = json.loads(base_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        servers = {}
+        data["mcpServers"] = servers
+
+    has_bin = shutil.which("mcp-atlassian") is not None
+    cmd = "mcp-atlassian" if has_bin else "uvx"
+    args = [] if has_bin else ["mcp-atlassian"]
+
+    env: dict[str, str] = {
+        "JIRA_URL": jira_url,
+        "SSL_CERT_FILE": "/home/dev/.local/state/devbox/ca-bundle.pem",
+        "REQUESTS_CA_BUNDLE": "/home/dev/.local/state/devbox/ca-bundle.pem",
+    }
+    if auth == "bearer":
+        env["JIRA_PERSONAL_TOKEN"] = token
+    else:
+        env["JIRA_USERNAME"] = user
+        env["JIRA_API_TOKEN"] = token
+
+    if conf_url:
+        env["CONFLUENCE_URL"] = conf_url
+        if auth == "bearer":
+            env["CONFLUENCE_PERSONAL_TOKEN"] = token
+        else:
+            env["CONFLUENCE_USERNAME"] = user
+            env["CONFLUENCE_API_TOKEN"] = token
+
+    servers["jira"] = {"command": cmd, "args": args, "env": env}
+    _write_secure(MCP_FILE, json.dumps(data, indent=2) + "\n", 0o600)
+
+    if live_link.is_symlink() or live_link.exists():
+        live_link.unlink(missing_ok=True)
+    live_link.symlink_to(MCP_FILE)
+
+
+def _restore_junie_mcp_on_lock() -> None:
+    mcp_dir = Path.home() / ".junie/mcp"
+    live_link = mcp_dir / "mcp.json"
+    base_file = mcp_dir / "mcp.base.json"
+    if live_link.is_symlink() and str(os.readlink(live_link)).startswith(str(VAULT_RAM_DIR)):
+        live_link.unlink(missing_ok=True)
+        if base_file.is_file():
+            shutil.copy2(base_file, live_link)
+            os.chmod(live_link, 0o600)
+
+
+def _kill_autolock() -> None:
+    if AUTOLOCK_PID_FILE.is_file():
+        try:
+            pid = int(AUTOLOCK_PID_FILE.read_text().strip())
+            if pid > 1 and pid != os.getpid():
+                os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+        AUTOLOCK_PID_FILE.unlink(missing_ok=True)
+
+
+def _spawn_autolock(ttl: int) -> None:
+    _kill_autolock()
+    self_path = str(Path(__file__).resolve())
+    py = sys.executable
+    # Spawn detached background timer that locks the vault cleanly when TTL elapses
+    proc = subprocess.Popen(
+        [
+            py,
+            "-c",
+            f"import os, subprocess, time; time.sleep({ttl}); subprocess.run([{py!r}, {self_path!r}, 'lock', '--quiet'])",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    _write_secure(AUTOLOCK_PID_FILE, f"{proc.pid}\n", 0o600)
+
+
+def _is_unlocked() -> tuple[bool, int]:
+    if not EXPIRES_FILE.is_file():
+        return False, 0
+    try:
+        exp = int(EXPIRES_FILE.read_text().strip())
+    except Exception:
+        return False, 0
+    rem = exp - int(time.time())
+    return (rem > 0), max(0, rem)
+
+
+def cmd_lock(args: argparse.Namespace) -> int:
+    _kill_autolock()
+    # Flush SSH agent keys
+    sock = os.environ.get("SSH_AUTH_SOCK") or SSH_AGENT_SOCK
+    if Path(sock).is_socket():
+        subprocess.run(["ssh-add", "-D"], env={**os.environ, "SSH_AUTH_SOCK": sock}, capture_output=True)
+    # Stop RAM gpg-agent if running
+    if GNUPG_DIR.is_dir():
+        subprocess.run(["gpgconf", "--kill", "gpg-agent"], env={**os.environ, "GNUPGHOME": str(GNUPG_DIR)}, capture_output=True)
+    # Restore non-vault MCP config if symlinked
+    _restore_junie_mcp_on_lock()
+    # Wipe RAM directory completely
+    if VAULT_RAM_DIR.exists():
+        shutil.rmtree(VAULT_RAM_DIR, ignore_errors=True)
+    if not args.quiet:
+        print("Vault locked: RAM secrets wiped, ssh-agent flushed, gpg-agent stopped.")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    vault_file = os.environ.get("DEVBOX_VAULT_FILE_CONTAINER", DEFAULT_VAULT_PATH)
+    if not Path(vault_file).is_file():
+        if not args.quiet:
+            print("Vault not configured for this profile (run on host: devbox setup <client> vault --keepass <file.kdbx>).")
+        return 1
+    unlocked, rem = _is_unlocked()
+    if not unlocked:
+        if EXPIRES_FILE.is_file():
+            # Clean up expired RAM state automatically
+            cmd_lock(argparse.Namespace(quiet=True))
+        if not args.quiet:
+            print(f"Vault: LOCKED ({vault_file}, group={os.environ.get('DEVBOX_VAULT_GROUP', 'devbox/' + os.environ.get('DEVBOX_PROFILE', 'default'))})")
+        return 1
+    if not args.quiet:
+        loaded: list[str] = []
+        if SUMMARY_FILE.is_file():
+            try:
+                loaded = json.loads(SUMMARY_FILE.read_text()).get("loaded", [])
+            except Exception:
+                pass
+        print(f"Vault: UNLOCKED ({format_remaining(rem)} remaining) — {len(loaded)} item(s): {', '.join(loaded)}")
+    return 0
+
+
+def _apply_entries(entries: list[VaultEntry], ttl: int, only: set[str] | None, dry_run: bool) -> list[str]:
+    loaded: list[str] = []
+    env_vars: dict[str, str] = {}
+    repo_sources: list[dict[str, Any]] = []
+
+    def want(kind: str, title: str) -> bool:
+        if not only:
+            return True
+        return kind in only or title.lower() in only
+
+    if not dry_run:
+        VAULT_RAM_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(VAULT_RAM_DIR, 0o700)
+
+    for entry in entries:
+        t = entry.title.lower()
+        if not t:
+            continue
+
+        # 1. Git identity (non-secret)
+        if t == "git" and want("git", t):
+            gname = entry.prop("name", "user.name") or entry.username
+            gemail = entry.prop("email", "user.email")
+            if dry_run:
+                loaded.append(f"git ({gname} <{gemail}>)")
+            else:
+                pgit = Path.home() / ".config/git/profile/profile.gitconfig"
+                pgit.parent.mkdir(parents=True, exist_ok=True)
+                if gname:
+                    subprocess.run(["git", "config", "-f", str(pgit), "user.name", gname], capture_output=True)
+                if gemail:
+                    subprocess.run(["git", "config", "-f", str(pgit), "user.email", gemail], capture_output=True)
+                loaded.append("git")
+
+        # 2. SSH keys (ssh or ssh-*)
+        elif (t == "ssh" or t.startswith("ssh-")) and want("ssh", t):
+            if dry_run:
+                loaded.append(f"ssh:{entry.title} (attachments={list(entry.attachments.keys())})")
+            else:
+                loaded.append(_load_ssh_entry(entry, ttl))
+
+        # 3. GPG signing key
+        elif t == "gpg" and want("gpg", t):
+            if dry_run:
+                loaded.append(f"gpg (attachments={list(entry.attachments.keys())}, passphrase={'yes' if entry.password else 'no'})")
+            else:
+                loaded.append(_load_gpg_entry(entry, ttl, env_vars))
+
+        # 4. GitLab PAT
+        elif t == "gitlab" and want("gitlab", t):
+            token = entry.password or entry.prop("token", "pat")
+            host = entry.prop("host") or entry.url
+            host = re.sub(r"^https?://", "", host).split("/", 1)[0] if host else ""
+            if dry_run:
+                loaded.append(f"gitlab ({host or 'gitlab.com'})")
+            else:
+                if token:
+                    env_vars["GITLAB_TOKEN"] = token
+                if host:
+                    env_vars["GITLAB_HOST"] = host
+                loaded.append("gitlab")
+
+        # 5. Multi-host Git repos for devbox-repos (`repos` or `repos-*`)
+        elif (t == "repos" or t.startswith("repos-")) and want("repos", t):
+            rtype = entry.prop("type", "provider") or "bitbucket-cloud"
+            rname = entry.prop("name") or entry.title.removeprefix("repos-") or rtype
+            src: dict[str, Any] = {"name": rname, "type": rtype}
+            if entry.url or entry.prop("url"):
+                src["url"] = entry.prop("url") or entry.url
+            if entry.prop("workspace"):
+                src["workspace"] = entry.prop("workspace")
+            if entry.username or entry.prop("username", "email"):
+                src["username"] = entry.prop("username", "email") or entry.username
+            if entry.password or entry.prop("token", "pat"):
+                src["token"] = entry.password or entry.prop("token", "pat")
+            if rtype == "static" and entry.notes.strip():
+                src["urls"] = [u.strip() for u in entry.notes.splitlines() if u.strip()]
+            if dry_run:
+                loaded.append(f"repos:{rname} ({rtype})")
+            else:
+                repo_sources.append(src)
+                loaded.append(f"repos:{rname}")
+
+        # 6. Jira CLI + Junie Jira MCP
+        elif t == "jira" and want("jira", t):
+            token = entry.password or entry.prop("token", "api_token")
+            jurl = entry.url or entry.prop("url", "server")
+            juser = entry.username or entry.prop("email", "login")
+            auth = entry.prop("auth", "auth_type", default="basic").lower()
+            conf_url = entry.prop("confluence_url")
+            if dry_run:
+                loaded.append(f"jira ({jurl or 'env-only'}, auth={auth}, mcp={'yes' if jurl else 'no'})")
+            else:
+                if token:
+                    env_vars["JIRA_API_TOKEN"] = token
+                if auth == "bearer":
+                    env_vars["JIRA_AUTH_TYPE"] = "bearer"
+                if jurl and token:
+                    _write_junie_jira_mcp(jurl, auth, juser, token, conf_url)
+                loaded.append("jira")
+
+        # 7. Harness CLI
+        elif t == "harness" and want("harness", t):
+            token = entry.password or entry.prop("token", "api_key")
+            if dry_run:
+                loaded.append("harness")
+            else:
+                if token:
+                    env_vars["HARNESS_API_KEY"] = token
+                if entry.url or entry.prop("api_url"):
+                    env_vars["HARNESS_API_URL"] = entry.prop("api_url") or entry.url
+                if entry.prop("account_id", "account"):
+                    env_vars["HARNESS_ACCOUNT_ID"] = entry.prop("account_id", "account")
+                if entry.prop("org", "org_id"):
+                    env_vars["HARNESS_ORG_ID"] = entry.prop("org", "org_id")
+                if entry.prop("project", "project_id"):
+                    env_vars["HARNESS_PROJECT_ID"] = entry.prop("project", "project_id")
+                loaded.append("harness")
+
+        # 8. Drone CI CLI
+        elif t == "drone" and want("drone", t):
+            token = entry.password or entry.prop("token")
+            server = entry.url or entry.prop("server", "drone_server")
+            if dry_run:
+                loaded.append(f"drone ({server})")
+            else:
+                if server:
+                    env_vars["DRONE_SERVER"] = server
+                if token:
+                    env_vars["DRONE_TOKEN"] = token
+                loaded.append("drone")
+
+        # 9. AWS static keys (or default profile/region)
+        elif t == "aws" and want("aws", t):
+            ak = entry.prop("access_key_id", "aws_access_key_id") or entry.username
+            sk = entry.prop("secret_access_key", "aws_secret_access_key") or entry.password
+            region = entry.prop("region", "aws_default_region")
+            profile = entry.prop("profile", "aws_profile")
+            if dry_run:
+                loaded.append(f"aws ({'static-keys' if ak and sk else profile or 'config'})")
+            else:
+                if ak and sk:
+                    env_vars["AWS_ACCESS_KEY_ID"] = ak
+                    env_vars["AWS_SECRET_ACCESS_KEY"] = sk
+                if region:
+                    env_vars["AWS_DEFAULT_REGION"] = region
+                    env_vars["AWS_REGION"] = region
+                if profile:
+                    env_vars["AWS_PROFILE"] = profile
+                loaded.append("aws")
+
+        # 10. Junie optional API key / skills repo
+        elif t == "junie" and want("junie", t):
+            token = entry.password or entry.prop("api_key", "junie_api_key")
+            srepo = entry.prop("skills_repo", "junie_skills_repo") or entry.url
+            if dry_run:
+                loaded.append("junie")
+            else:
+                if token:
+                    env_vars["JUNIE_API_KEY"] = token
+                if srepo:
+                    env_vars["JUNIE_SKILLS_REPO"] = srepo
+                loaded.append("junie")
+
+        # 11. Kubeconfig attachment
+        elif t == "kube" and want("kube", t):
+            kdata = next(iter(entry.attachments.values()), None)
+            if kdata is None and "apiVersion:" in entry.notes:
+                kdata = entry.notes.encode("utf-8")
+            if kdata:
+                if dry_run:
+                    loaded.append("kube")
+                else:
+                    _write_secure(KUBE_FILE, kdata, 0o600)
+                    existing_kc = os.environ.get("KUBECONFIG") or str(Path.home() / ".kube/config")
+                    env_vars["KUBECONFIG"] = f"{KUBE_FILE}:{existing_kc}"
+                    loaded.append("kube")
+
+        # 12. Corporate CA attachments (non-secret, appended to assembled CA bundle)
+        elif t == "ca" and want("ca", t):
+            if dry_run:
+                loaded.append(f"ca ({len(entry.attachments)} cert(s))")
+            else:
+                ca_bundle = Path.home() / ".local/state/devbox/ca-bundle.pem"
+                if ca_bundle.is_file() and entry.attachments:
+                    existing_ca = ca_bundle.read_text(encoding="utf-8", errors="replace")
+                    added = 0
+                    for data in entry.attachments.values():
+                        pem = data.decode("utf-8", errors="replace").strip()
+                        if pem and pem not in existing_ca:
+                            existing_ca += "\n" + pem + "\n"
+                            added += 1
+                    if added:
+                        ca_bundle.write_text(existing_ca, encoding="utf-8")
+                loaded.append("ca")
+
+        # 13. Arbitrary custom env vars (`env` entry)
+        elif t == "env" and want("env", t):
+            if dry_run:
+                loaded.append(f"env ({len(entry.custom)} var(s))")
+            else:
+                for k, v in entry.custom.items():
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+                        env_vars[k] = v
+                loaded.append("env")
+
+    if not dry_run:
+        if repo_sources:
+            _write_secure(REPOS_FILE, json.dumps({"sources": repo_sources}, indent=2) + "\n", 0o600)
+        elif REPOS_FILE.exists():
+            REPOS_FILE.unlink(missing_ok=True)
+
+        exp = int(time.time()) + ttl
+        env_vars["DEVBOX_VAULT_EXPIRES_AT"] = str(exp)
+        lines = [f"export {k}={shlex.quote(v)}" for k, v in sorted(env_vars.items())]
+        _write_secure(ENV_FILE, "\n".join(lines) + ("\n" if lines else ""), 0o600)
+        _write_secure(VARS_FILE, "\n".join(sorted(env_vars.keys())) + ("\n" if env_vars else ""), 0o600)
+        _write_secure(EXPIRES_FILE, f"{exp}\n", 0o600)
+        _write_secure(
+            SUMMARY_FILE,
+            json.dumps({"backend": "keepass", "expires_at": exp, "ttl": ttl, "loaded": loaded}, indent=2) + "\n",
+            0o600,
+        )
+        _spawn_autolock(ttl)
+
+    return loaded
+
+
+def cmd_unlock(args: argparse.Namespace) -> int:
+    vault_file = args.file or os.environ.get("DEVBOX_VAULT_FILE_CONTAINER", DEFAULT_VAULT_PATH)
+    keyfile = args.keyfile or os.environ.get("DEVBOX_VAULT_KEYFILE_CONTAINER", DEFAULT_KEYFILE_PATH)
+    if not Path(keyfile).is_file():
+        keyfile = ""
+    default_group = os.environ.get("DEVBOX_VAULT_GROUP") or f"devbox/{os.environ.get('DEVBOX_PROFILE', 'default')}"
+    group = args.group or default_group
+    ttl = parse_ttl(args.ttl or os.environ.get("DEVBOX_VAULT_TTL") or "4h")
+    only = {x.strip().lower() for x in args.only.split(",") if x.strip()} if args.only else None
+
+    if not Path(vault_file).is_file():
+        print(f"devbox-vault: vault database not found at {vault_file}", file=sys.stderr)
+        print("Configure on host: devbox setup <client> vault --keepass ~/path/to/vault.kdbx", file=sys.stderr)
+        return 1
+
+    if args.password_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        prompt = f"KeePass master password ({group}, TTL {format_remaining(ttl)}): "
+        try:
+            password = getpass.getpass(prompt)
+        except (EOFError, KeyboardInterrupt):
+            print("\nCancelled.", file=sys.stderr)
+            return 130
+
+    try:
+        backend = KeePassBackend(vault_file, password=password, keyfile=keyfile or None)
+    except Exception as exc:
+        print(f"devbox-vault: failed to unlock {vault_file}: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        password = ""
+
+    entries = backend.list_entries(group)
+    if not entries:
+        print(f"devbox-vault: no entries found in group '{group}' inside {vault_file}", file=sys.stderr)
+        return 1
+
+    try:
+        loaded = _apply_entries(entries, ttl=ttl, only=only, dry_run=args.dry_run)
+    except Exception as exc:
+        print(f"devbox-vault: error applying entries: {exc}", file=sys.stderr)
+        return 1
+
+    if not args.quiet:
+        if args.dry_run:
+            print(f"[dry-run] Found {len(loaded)} entry(ies) in '{group}':")
+            for item in loaded:
+                print(f"  - {item}")
+        else:
+            print(f"Vault unlocked for {format_remaining(ttl)} ({len(loaded)} item(s) loaded in RAM): {', '.join(loaded)}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="devbox-vault", description="Runtime RAM-only KeePassXC vault manager")
+    sub = parser.add_subparsers(dest="command")
+
+    p_u = sub.add_parser("unlock", help="Unlock KeePass vault into RAM for TTL (default 4h)")
+    p_u.add_argument("--file", help="Path to .kdbx database (default /etc/devbox/vault.kdbx)")
+    p_u.add_argument("--keyfile", help="Optional path to KeePass keyfile")
+    p_u.add_argument("--group", help="KeePass group path (default devbox/<client>)")
+    p_u.add_argument("--ttl", help="Session TTL (e.g. 4h, 2h, 30m, 14400)")
+    p_u.add_argument("--only", help="Comma-separated subset of entries to load (e.g. ssh,gpg,jira)")
+    p_u.add_argument("--dry-run", action="store_true", help="List entries without loading secrets")
+    p_u.add_argument("--password-stdin", action="store_true", help="Read master password from stdin (testing)")
+    p_u.add_argument("--quiet", action="store_true", help="Suppress normal output")
+    p_u.set_defaults(func=cmd_unlock)
+
+    p_l = sub.add_parser("lock", help="Immediately wipe RAM secrets, flush ssh-agent, stop RAM gpg-agent")
+    p_l.add_argument("--quiet", action="store_true")
+    p_l.set_defaults(func=cmd_lock)
+
+    p_s = sub.add_parser("status", help="Show vault lock state, remaining TTL, and loaded items")
+    p_s.add_argument("--quiet", action="store_true")
+    p_s.set_defaults(func=cmd_status)
+
+    args = parser.parse_args()
+    if not args.command:
+        parser.print_help()
+        return 0
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

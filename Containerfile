@@ -184,6 +184,14 @@ RUN set -eux; \
     rm -rf /root/.cache/uv /root/.azure; \
     chmod -R a+rX /opt/azure-cli /opt/uv-python
 
+# 7c. KeePassX/KeePassXC runtime vault helper (pykeepass in isolated /opt/devbox-vault venv via uv)
+RUN set -eux; \
+    uv venv --python 3.12 /opt/devbox-vault; \
+    uv pip install --python /opt/devbox-vault/bin/python pykeepass; \
+    /opt/devbox-vault/bin/python -c "import pykeepass; print(pykeepass.__version__)"; \
+    rm -rf /root/.cache/uv; \
+    chmod -R a+rX /opt/devbox-vault /opt/uv-python
+
 # 8. Bake christoomey/vim-tmux-navigator for seamless Ctrl-h/j/k/l between Neovim and tmux
 RUN set -eux; \
     mkdir -p /opt/tmux-plugins; \
@@ -241,6 +249,7 @@ RUN ln -sf /usr/local/bin/devbox-open /usr/local/bin/xdg-open \
     && ln -sf /usr/local/bin/devbox-open /usr/local/bin/x-www-browser
 COPY --chmod=0755 bin/junie-sync /usr/local/bin/junie-sync
 COPY --chmod=0755 bin/devbox-repos /usr/local/bin/devbox-repos
+COPY --chmod=0755 bin/devbox-vault /usr/local/bin/devbox-vault
 COPY --chmod=0755 scripts/entrypoint.sh /usr/local/lib/devbox/entrypoint.sh
 COPY --chmod=0755 scripts/doctor.sh /usr/local/lib/devbox/doctor.sh
 
